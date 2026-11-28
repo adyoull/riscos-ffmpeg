@@ -3,7 +3,7 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
-## 5.1.10-riscos25 and Reel 0.1.32 (2026-11-26): !FFmpeg5, UnixLib 5.0.3.12 (crossdev 1.14), files that stop short, reelcore through callbacks, riscos-mesa 20.3.5-23, devkit 0.2.23
+## 5.1.10-riscos25 and Reel 0.1.32 (2026-11-26): !FFmpeg5, UnixLib 5.0.3.12 (crossdev 1.14), files that stop short, reelcore through callbacks, riscos-mesa 20.3.5-24, devkit 0.2.24
 
 - **Reel: a file that can't be read to its end says so** (Ralph's GitHub
   issue #3: his MKV, a 6.6 GB DVD rip on a NAS through LanMan98, stopped
@@ -80,6 +80,15 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   instead of failing at once or spinning; UnixLib's later fixes (to
   5.0.3.10), and crossdev 1.13's alignment of UnixLib's assembler data.
   `tools/check-unixlib.sh` now wants crossdev 1.13's library.
+- **riscos-mesa 20.3.5-24** (the dependency update moved `.riscos-deps`,
+  `build/SOURCES` and `build/SHA256SUMS` to it): ffplay's `-f egl` window,
+  ReelEGL and the EGL examples relinked. Natively on a Pi 4 with
+  V3DRender 0.31 or later, a window the GPU draws is shown by the GPU
+  too; draw calls cost the CPU half as much; a buffer the GPU refuses is
+  `GL_OUT_OF_MEMORY`, not a crash; built with crossdev 1.14. Its 5:6:5
+  EGL configs, which sort first in a 16 bpp desktop, aren't chosen here:
+  ReelEGL and the `-f egl` device ask for 8 bits a channel. Its SDL fixes
+  aren't taken (ffplay's SDL is our own copy of the patches, below).
 - **riscos-mesa 20.3.5-23** (`.riscos-deps`, `build/SOURCES` and
   `build/SHA256SUMS` moved to it): ffplay's `-f egl` window, ReelEGL and
   the EGL examples relinked. From 20.3.5-20 EGL may give OpenGL contexts
@@ -91,6 +100,19 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   handoff). `ffegl_test` has a GPU context. Its SDL 2.32 isn't taken:
   ffplay's SDL is built from our own copy of riscos-mesa's SDL 2.26
   patches (`patches/sdl2`), which nothing here needs to move on from.
+- **riscos-reelhwaccel devkit 0.2.24** (`.riscos-deps` stays at v0.2.21
+  until it's a GitHub release; ReelHWAccel's handoff, for ReelEdit's MP4
+  exports that stop part way with "No packet from the VideoCore in 5 s"):
+  vcenc 0.1.6. After that message, or any other failure, `h264_encvchiq`
+  logs "The encoder then: ..." (`vcenc_state`: the buffers it had, the
+  transfers queued and done, how long since the VideoCore last sent
+  anything), and its private option `log_messages` logs every MMAL
+  message at info level, for a report. If a transfer is still queued
+  when the encoder closes after a stall, the output buffers are left to
+  the VideoCore rather than given back while it might write into them.
+  Patch 0027 is the devkit's new `0003-avcodec-h264_encvchiq.patch`
+  (its other hunks as before); `vcenc.h` (`vcenc_stats` has
+  `keys_asked`) and the libraries replaced. The decoders are unchanged.
 - **riscos-reelhwaccel devkit 0.2.23** (0.2.22 too; `.riscos-deps` stays
   at v0.2.21 until it's a GitHub release): hevcdec 0.1.16. On RISC OS on
   Linux (ROL kernel 6.6.78-17 on) HEVC goes through Linux's own rpivid

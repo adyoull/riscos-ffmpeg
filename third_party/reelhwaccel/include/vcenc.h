@@ -34,7 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCENC_VERSION "0.1.5"
+#define VCENC_VERSION "0.1.6"
 
 /* results (as vcdec's) */
 #define VCENC_OK           0
@@ -102,6 +102,7 @@ typedef struct {
                                    (0.1.2: either of the last two possibly only once running) */
     int rate_control_running;   /* (0.1.2) constant was set once the encoder was running */
     unsigned headers_repeated;  /* (0.1.1) keyframe packets with SPS and PPS put in front */
+    unsigned keys_asked;        /* (0.1.6) keyframes asked for (VCENC_FORCE_KEY) */
 } vcenc_stats;
 
 void vcenc_config_init(vcenc_config *c);
@@ -126,6 +127,13 @@ int vcenc_headers(vcenc *e, const uint8_t **data, size_t *size);
 int vcenc_poll(vcenc *e);
 
 void vcenc_get_stats(const vcenc *e, vcenc_stats *s);
+/* (0.1.6) the encoder's state in a line, for a report when it stops
+   giving packets: pictures sent and packets out, each input buffer
+   (B with the encoder, - free) and output buffer (V with the encoder,
+   H back with data, F free), the bulk receives queued and done, the
+   centiseconds since the encoder last sent anything, and the end's
+   state. Into buf (n bytes); buf back. */
+const char *vcenc_state(const vcenc *e, char *buf, size_t n);
 void vcenc_close(vcenc *e);
 
 /* (0.1.4) Every encoder still open closed. Registered with atexit by the

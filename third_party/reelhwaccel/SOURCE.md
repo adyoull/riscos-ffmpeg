@@ -14,6 +14,17 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.24, `riscos-reelhwaccel-devkit-0.2.24.tgz` (sha256
+  0f736b14dc8f3f02cd7ab128a718aa1200656e3a2e98715939e4cf8ed0b58fa7, from
+  the devkit's dist/r61, before its GitHub release): vcenc 0.1.6 (vcdec
+  0.4.11 and hevcdec 0.1.16 as before). `vcenc_state` (a line on the
+  encoder's buffers and transfers, logged by `h264_encvchiq` when it
+  stops), `VCENC_LOG_MESSAGES`, `vcenc_stats.keys_asked`, and a close
+  after a stall that leaves the output buffers to the VideoCore. Patch
+  0027 is the devkit's new `ffmpeg/0003-avcodec-h264_encvchiq.patch`
+  (the new `vchiqenc.c`; the configure, Makefile and allcodecs hunks as
+  before, against 0023); 0021 and 0023 unchanged; `vcenc.h` and the
+  libraries replaced.
 - Devkit 0.2.23, `riscos-reelhwaccel-devkit-0.2.23.tgz` (sha256
   df70da47671d4986ce64bbcc4576d3b3a188c6232f0b8880df558326b115962a, from
   the devkit's dist/r58, before its GitHub release; includes 0.2.22):
