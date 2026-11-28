@@ -15,10 +15,10 @@
 #define RISCOS_FFMPEG_VERSION_H
 
 #define FFMPEG_APP_VERSION  "5.1.10-riscos25"
-#define FFMPEG_APP_DATE     "26-Nov-2026"
+#define FFMPEG_APP_DATE     "28-Nov-2026"
 
 #define REEL_VERSION        "0.1.32"
-#define REEL_DATE           "26-Nov-2026"
+#define REEL_DATE           "28-Nov-2026"
 
 #define APP_AUTHOR          "Andrew Youll"
 
