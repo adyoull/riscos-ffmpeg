@@ -98,6 +98,25 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     halved picture about 18 ms, one due every 16.7; Multicore's mwc5
     results: 12-42 a second with MWC, 60 without). `vc_test`: with each
     conversion made slow, 3 at once, the same pictures.
+    The converters kept fed (Multicore's mwc6 results: 3 converters, all
+    "waiting", the main thread at 92% converting due pictures itself with
+    the block busy, 25-45 ms each, so the queue never got ahead; their
+    handoff): over 1080p, with the converters on, up to 10 pictures are
+    kept ahead, of which still no more than 6 the block's frames (a
+    converted one is a 4:2:0 frame; its 12.6-16.6 MB block frame goes
+    back); all of the queue is given to the converters, not just its
+    first few, the one due soonest converted first; and a due picture
+    not converted yet is given to a converter and waited for (or a job
+    finishing is waited for) rather than converted on the main thread.
+    The converters are named `hevc-convert` (!Cores). Reel's log has the
+    HEVC block's pictures each second (waiting unconverted, converted on
+    the workers, here, here with the block busy), and the stats'
+    Converting row the same. `vc_test`: 9-11 waiting at 4K 60 fps, the
+    block's at most 7; with conversions slower than the pictures (80 ms)
+    the block's stop at 6; none converted on the main thread, slow
+    machine too. Mutation-checked, except the waiting for a due picture
+    (the fake block never leaves one without a job) and the order the
+    converters take jobs in.
   - `reelcore_use_cores_decoding()`, for a program that places its own
     threads (Strada, the web browser: its handoff): only the threads
     reelcore's decoding makes go to the worker cores. UnixLib's program

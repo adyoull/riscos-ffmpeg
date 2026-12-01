@@ -432,7 +432,7 @@ static void log_line(int level, const char *line)
     }
 }
 
-typedef struct { int end, decoder, decoder_early, jumps, back; unsigned decoded, shown, late, skip_spells, crc, drawn, slips, conv_busy, conv_idle, on_worker; int max_skip, max_q; double pos, last, lag_late, rect_time; char info[4096]; char dbg[600]; } run_t;
+typedef struct { int end, decoder, decoder_early, jumps, back; unsigned decoded, shown, late, skip_spells, crc, drawn, slips, conv_busy, conv_idle, on_worker; int max_skip, max_q, max_hbq, max_conv; double pos, last, lag_late, rect_time; char info[4096]; char dbg[600]; } run_t;
 
 /* each picture shown, drawn (1: 1:1 YUV, as into an overlay; 2: halved, as
    4K into an HD overlay; 3: 32bpp, as into a sprite), its bytes summed */
@@ -512,6 +512,10 @@ static void play(const char *clip, int flags, run_t *out)
         reelcore_stats(v, &st);
         if ((int)st.pictures_waiting > out->max_q)
             out->max_q = st.pictures_waiting;   /* (the most decoded ahead at once) */
+        if (st.hb_frames_waiting > out->max_hbq)
+            out->max_hbq = st.hb_frames_waiting;  /* (... of them the block's frames, unconverted) */
+        if (st.pictures_waiting - st.hb_frames_waiting > out->max_conv)
+            out->max_conv = st.pictures_waiting - st.hb_frames_waiting;   /* (... and converted) */
         if (hb_latency > 0) {                /* (Reel sleeps whole centiseconds: nothing given to the block meanwhile) */
             static unsigned nd;
             reelcore_stats(v, &st);
@@ -828,14 +832,17 @@ int main(int argc, char **argv)
                     CHECK(r2.on_worker > 10 && only_calls - o0 + only_half_calls - oh0 >= (int)r2.on_worker,
                           "on a worker, %s: %u converted there (%d _only calls)", how[draw_mode], r2.on_worker,
                           only_calls - o0 + only_half_calls - oh0);
-                    if (k != 2) {                 /* (slow: which are passed over depends on the timing) */
+                    if (k != 2)                   /* (slow: which are passed over depends on the timing) */
                         CHECK(r2.drawn == r1.drawn && r2.drawn > 10 && r2.crc == r1.crc,
                               "on a worker, %s%s: %u/%u drawn, sums %08x/%08x", how[draw_mode], k ? ", with a seek" : "",
                               r2.drawn, r1.drawn, r2.crc, r1.crc);
-                        CHECK(to_i420_calls - c0 + to_half_calls - h0 == 0,
-                              "on a worker, %s%s: %d of the block's pictures converted by this thread", how[draw_mode],
-                              k ? ", with a seek" : "", to_i420_calls - c0 + to_half_calls - h0);
-                    }
+                    /* none converted on this thread, slow too: a picture due
+                       that isn't converted yet is given to a converter and
+                       waited for (pre_due), not converted here with the
+                       block busy (Multicore's mwc6: the converters starved) */
+                    CHECK(to_i420_calls - c0 + to_half_calls - h0 == 0,
+                          "on a worker, %s%s: %d of the block's pictures converted by this thread", how[draw_mode],
+                          k == 1 ? ", with a seek" : k == 2 ? ", slow" : "", to_i420_calls - c0 + to_half_calls - h0);
                     if (draw_mode == 2 && k == 0)
                         CHECK(only_half_calls - oh0 > 0, "on a worker, halved: no halved conversions on the worker");
                 }
@@ -1011,6 +1018,44 @@ int main(int argc, char **argv)
                 CHECK(big.max_q >= 6 && big.max_q <= 7 && big.end && big.shown + 2 >= big.decoded && small.max_q >= 8,
                       "HEVC block over 1080p: up to %d waiting (want 6-7), %u shown of %u, end %d; 320x180 60 fps: up to %d "
                       "(want 8 or more)", big.max_q, big.shown, big.decoded, big.end, small.max_q);
+                /* with the converters on (4 cores): more kept ahead (up to
+                   HB_PRE_AHEAD, 10), the block's frames among them still at
+                   most 6 (+ 1 taken in); every picture shown, the same ones */
+                /* (and the queue converted well ahead: all of it is given to
+                   the converters, not only its first few. Then with the
+                   conversions slower than the pictures (80 ms, three at
+                   once): the block's frames waiting reach the 6 and stop,
+                   and none is converted on this thread) */
+                {
+                    run_t conv, slowc;
+                    cpus = 4;
+                    reelcore_use_cores();
+                    draw_mode = 1;
+                    play(argv[6], 0, &conv);
+                    int c0 = to_i420_calls + to_half_calls;
+                    only_delay_us = 80000;
+                    play(argv[6], 0, &slowc);
+                    only_delay_us = 0;
+                    c0 = to_i420_calls + to_half_calls - c0;
+                    cpus = 1;
+                    reelcore_use_cores();
+                    draw_mode = 0;
+                    asked_hb -= 2;
+                    printf("  HEVC block over 1080p, converters on: up to %d pictures waiting, of them up to %d the "
+                           "block's frames and %d converted; %u shown of %u, %u converted on the workers; slow "
+                           "conversions: up to %d of the block's waiting, %u shown; %d converted by this thread\n", conv.max_q,
+                           conv.max_hbq, conv.max_conv, conv.shown, conv.decoded, conv.on_worker, slowc.max_hbq, slowc.shown,
+                           c0);
+                    CHECK(conv.max_q >= 9 && conv.max_q <= 11 && conv.max_hbq >= 1 && conv.max_hbq <= 7 &&
+                          conv.max_conv >= 7 && conv.end && conv.shown + 2 >= conv.decoded && conv.on_worker > 30,
+                          "HEVC block over 1080p, converters on: up to %d waiting (want 9-11), %d of them the block's "
+                          "(want at most 7), %d converted (want 7 or more), %u shown of %u, %u on the workers, end %d",
+                          conv.max_q, conv.max_hbq, conv.max_conv, conv.shown, conv.decoded, conv.on_worker, conv.end);
+                    CHECK(slowc.max_hbq >= 6 && slowc.max_hbq <= 7 && slowc.end && slowc.shown > 10 && c0 == 0,
+                          "HEVC block over 1080p, slow conversions: up to %d of the block's frames waiting (want 6-7), "
+                          "%u shown, end %d; %d converted by this thread (want 0)", slowc.max_hbq, slowc.shown, slowc.end,
+                          c0);
+                }
             }
         }
 #endif

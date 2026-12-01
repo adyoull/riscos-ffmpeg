@@ -3040,9 +3040,11 @@ static void info_stats(void)
                      st.halvings == 1 ? "halved, then " : st.halvings == 2 ? "halved twice, then " :
                      st.halvings > 2 ? "halved 3 times, then " : "",
                      st.convert_threads > 1 ? ", threads on the worker cores" : "");
-        if (on_worker)                    /* (the HEVC block's, converted ahead on a worker core) */
+        unsigned here = st.hb_conv_busy + st.hb_conv_idle - info_prev.hb_conv_busy - info_prev.hb_conv_idle;
+        if (on_worker || (st.cores > 1 && here))   /* (the HEVC block's: on the worker cores, or on this one) */
             snprintf(r[6].value + strlen(r[6].value), sizeof(r[6].value) - strlen(r[6].value),
-                     "; %u from the HEVC block converted on a worker core", on_worker);
+                     "; HEVC block: %u on workers, %u here (%u it busy)",
+                     on_worker, here, st.hb_conv_busy - info_prev.hb_conv_busy);
     }
     {
         unsigned dn = st.deinterlaced - info_prev.deinterlaced;
