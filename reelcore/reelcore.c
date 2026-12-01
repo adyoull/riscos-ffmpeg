@@ -8,11 +8,13 @@
 #include <SDL.h>
 #include <pthread.h>
 #include <sched.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>                       /* (sysconf) */
 
 #include "libavformat/avformat.h"
@@ -274,6 +276,8 @@ struct ReelCore {
     pthread_cond_t pre_go, pre_done;   /* a job for the converter; a job finished */
     unsigned pre_converted;            /* pictures converted that way */
     int pre_cant;                      /* the converters couldn't be started: not tried again */
+    unsigned pre_polls;                /* the block polled while waiting for a converter (pre_wait) */
+    unsigned pre_block_waits;          /* a due picture waited for from the block, then converted on a worker */
 #endif
     int64_t behind_since;              /* slip_check: behind since (av_gettime_relative), 0 if not */
     int64_t slipped_at;                /* ... the last slip (0: none) */
@@ -992,6 +996,11 @@ static AVCodecContext *open_video_decoder(ReelCore *v, AVStream *st)
             if ((int64_t)st->codecpar->width * st->codecpar->height > 1920 * 1088 && ahead > HB_4K_AHEAD)
                 ahead = HB_4K_AHEAD;
             av_dict_set_int(&opts, "spare_frames", ahead + 2 > 32 ? 32 : ahead + 2, 0);
+            /* (devkit 0.2.28) and as many made as the decoder opens, here,
+               rather than one by one in the first pictures' time: each
+               claims its pages, 0.2-0.3 s a frame at 4K, so the first
+               seconds played unevenly (2.3-3.1 s to the first picture) */
+            av_dict_set_int(&opts, "prealloc_frames", ahead + 2 > 32 ? 32 : ahead + 2, 0);
         }
         c = open_with_opts(st, vc, &opts);
         av_dict_free(&opts);
@@ -2097,8 +2106,9 @@ int reelcore_debug(const ReelCore *v, char *buf, int size)
        on the worker cores, and on this one (with the block busy) */
     if (n < size && v->hb)
         n += snprintf(buf + n, size - n, "; HEVC block: %d waiting unconverted, %u converted on workers (%d), "
-                      "%u here (%u with the block busy), %u left not done", hb_waiting(v), v->pre_converted,
-                      v->pre_nth, v->hb_conv_busy + v->hb_conv_idle, v->hb_conv_busy, v->hb_not_done);
+                      "%u here (%u with the block busy), %u left not done, %u due waited for from the block, %u polls "
+                      "while waiting", hb_waiting(v), v->pre_converted, v->pre_nth, v->hb_conv_busy + v->hb_conv_idle,
+                      v->hb_conv_busy, v->hb_not_done, v->pre_block_waits, v->pre_polls);
 #endif
     if (n >= size)
         return n;
@@ -2165,6 +2175,7 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->deinterlace_threads = v->dgraph ? v->dgraph->nb_threads : 0;
 #ifdef REELCORE_HEVCDEC
     st->hb_worker_converted = v->pre_converted;
+    st->hb_polls = v->pre_polls;
 #endif
 #ifdef REELCORE_HEVCDEC
     if (v->cur && hw_frame(v->cur)) {          /* the block's own: conversions that waited, cleans */
@@ -2672,6 +2683,33 @@ static void pre_free_job(struct PreJob *j)
     j->state = PRE_FREE;
 }
 
+/* Waits for a job to finish (pre_lock held), keeping the HEVC block
+   going meanwhile: it starts its next phase only when this thread calls
+   into hevcdec (the _only conversions don't), so a plain wait left it
+   idle for as long as a conversion took. Reel mwc7 on the Pi, 4K 10-bit
+   60p: no pictures ever got ahead, so each arrived due and was converted
+   here. So every PRE_POLL_NS without a job finishing, the first picture
+   waiting is looked at (hevcdec_frame_done), which starts the next phase
+   if one has finished. */
+#define PRE_POLL_NS 1000000
+static void pre_wait(ReelCore *v)
+{
+    const hevcdec_frame *hf = v->qn && hw_frame(v->q[0]) ? (const hevcdec_frame *)v->q[0]->data[3] : NULL;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += PRE_POLL_NS;
+    if (ts.tv_nsec >= 1000000000) {
+        ts.tv_sec++;
+        ts.tv_nsec -= 1000000000;
+    }
+    if (pthread_cond_timedwait(&v->pre_done, &v->pre_lock, &ts) == ETIMEDOUT && hf) {
+        pthread_mutex_unlock(&v->pre_lock);
+        hevcdec_frame_done(hevcdec_frame_decoder(hf), hf);
+        v->pre_polls++;
+        pthread_mutex_lock(&v->pre_lock);
+    }
+}
+
 /* The finished jobs' pictures into the queue, in place of the block's
    frames (a frame no longer waiting: its picture dropped). With WAIT, the
    first picture waiting, if it's being converted, is waited for: it's due. */
@@ -2701,7 +2739,7 @@ static void pre_collect(ReelCore *v, int wait)
         head = wait && v->qn && hw_frame(v->q[0]) ? pre_job_of(v, v->q[0]) : NULL;
         if (!head)
             break;
-        pthread_cond_wait(&v->pre_done, &v->pre_lock);
+        pre_wait(v);
     }
     pthread_mutex_unlock(&v->pre_lock);
 }
@@ -2735,9 +2773,9 @@ static int pre_start(ReelCore *v)
 }
 
 /* The K'th picture waiting, the block's frame, prepared and given to a
-   converter: 1; 0 if every job is in hand; -1 if it can't be (being
-   converted already, not decoded yet, failed, no memory: converted when
-   shown, if it comes to that) */
+   converter: 1; 0 if every job is in hand; -2 if the block isn't done
+   with it yet; -1 if it can't be (being converted already, failed, no
+   memory: converted when shown, if it comes to that) */
 static int pre_submit_one(ReelCore *v, int k)
 {
     AVFrame *f = v->q[k], *out;
@@ -2759,8 +2797,14 @@ static int pre_submit_one(ReelCore *v, int k)
     if (!j)
         return 0;
     hf = (const hevcdec_frame *)f->data[3];
-    if (hevcdec_frame_prepare(hevcdec_frame_decoder(hf), hf) != 1)
-        return -1;                        /* (not decoded yet: later; failed: converted when shown) */
+    switch (hevcdec_frame_prepare(hevcdec_frame_decoder(hf), hf)) {
+    case 1:
+        break;
+    case 0:
+        return -2;                        /* (not decoded yet: later) */
+    default:
+        return -1;                        /* (failed: converted when shown) */
+    }
     frame_window(f, &x, &y, &w, &h);
     /* halved, as the last picture was drawn at half size or less */
     half = v->conv_w > 0 && v->conv_w * 2 <= w && v->conv_h * 2 <= h && !(x & 3) && !(y & 1) && w >= 8 && h >= 4;
@@ -2803,7 +2847,7 @@ static void pre_submit(ReelCore *v)
         return;
     for (int k = 0; k < v->qn; k++)
         if (pre_submit_one(v, k) == 0)
-            break;                        /* (every job in hand) */
+            break;                        /* (every job in hand; not decoded yet: looked at again later) */
 }
 
 /* The first picture waiting is due. With the converters on, a block's
@@ -2811,11 +2855,15 @@ static void pre_submit(ReelCore *v)
    waited for, rather than converted on this thread: with the block busy
    that took 30-45 ms at 4K 10-bit, kept this core at 92% and the queue
    from ever getting ahead, so the converters starved (Multicore's mwc6
-   results). If every job is in hand, one finishing is waited for. Only
-   a frame that can't be given (not decoded yet, failed) is left to this
-   thread. */
+   results). If every job is in hand, one finishing is waited for. One
+   the block hasn't finished (a picture that reached the queue already
+   due: mwc7, 4K 10-bit 60p) is waited for from the block, then given to
+   a converter, rather than converted here with the block busy, which
+   waited for it all the same. Only a frame that can't be given (failed,
+   no memory) is left to this thread. */
 static void pre_due(ReelCore *v)
 {
+    int waited = 0;
     if (!pre_on(v))
         return;
     for (int tries = 0; tries < 2 * PRE_JOBS; tries++) {
@@ -2823,7 +2871,16 @@ static void pre_due(ReelCore *v)
         pre_collect(v, 1);                /* (being converted: waited for) */
         if (!v->qn || !hw_frame(v->q[0]))
             return;
-        if ((r = pre_submit_one(v, 0)) < 0)
+        r = pre_submit_one(v, 0);
+        if (r == -2 && !waited) {         /* the block still at it */
+            hevcdec_frame *hf = (hevcdec_frame *)v->q[0]->data[3];
+            waited = 1;
+            v->pre_block_waits++;
+            if (hevcdec_frame_wait(hevcdec_frame_decoder(hf), hf) != HEVCDEC_OK)
+                return;                   /* (failed: converted, or not, when shown) */
+            continue;
+        }
+        if (r < 0)
             return;
         if (r == 0) {                     /* every job in hand: wait for one */
             pthread_mutex_lock(&v->pre_lock);
@@ -2834,7 +2891,7 @@ static void pre_due(ReelCore *v)
                              v->pre[i].state == PRE_FAILED;
                 if (ready)
                     break;
-                pthread_cond_wait(&v->pre_done, &v->pre_lock);
+                pre_wait(v);
             }
             pthread_mutex_unlock(&v->pre_lock);
         }

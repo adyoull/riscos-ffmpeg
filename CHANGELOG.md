@@ -17,6 +17,13 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   10 at 60, 8 over 1080p. On the Pi (Multicore, mwc5): 0-40 a second
   while playing, and 4K 8-bit 30p at 30 a second (about 10 before); the
   calls left are at opening (ReelHWAccel's).
+- **riscos-reelhwaccel devkit 0.2.28** (ReelHWAccel's handoff):
+  hevc_hwdec's `prealloc_frames` makes the HEVC block's frames as the
+  decoder opens rather than as the first pictures need them (each
+  claims its pages: 0.2-0.3 s at 4K, so the first seconds played
+  unevenly). reelcore asks for as many as `spare_frames` (the pictures
+  kept ahead + 2), so the time is spent opening. `vc_test`: the two
+  the same. Patch 0023 replaced; the libraries and README replaced.
 - **riscos-reelhwaccel devkit 0.2.27** (ReelHWAccel's handoff):
   hevcdec 0.1.19. hevc_hwdec's `spare_frames` now defaults to 8 rather
   than 2, so ffmpeg, ffplay and Strada keep the HEVC block's frames for
@@ -117,6 +124,19 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     machine too. Mutation-checked, except the waiting for a due picture
     (the fake block never leaves one without a job) and the order the
     converters take jobs in.
+    And the block kept going while a converter is waited for (Reel mwc7
+    on the Pi, 4K 10-bit 60p with MWC: still 11-56 a second, nothing
+    ever ahead, 123 of the pictures converted on the main thread with the
+    block busy): the block starts its next phase only when the main
+    thread calls into hevcdec, which the converters' `_only` calls don't,
+    so a plain wait left it idle for as long as a conversion took. Now a
+    wait looks at the block every millisecond. And a due picture the
+    block hasn't finished is waited for from the block, then converted on
+    a worker, rather than converted on the main thread. Reel's log line
+    says how many of each (polls, waits). `vc_test`: with slow
+    conversions the block is polled while they run; with the block's
+    latency and a stall, the pictures due early are waited for and none
+    is converted on the main thread. Mutation-checked.
   - `reelcore_use_cores_decoding()`, for a program that places its own
     threads (Strada, the web browser: its handoff): only the threads
     reelcore's decoding makes go to the worker cores. UnixLib's program

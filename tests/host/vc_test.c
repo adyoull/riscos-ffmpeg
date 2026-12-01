@@ -43,6 +43,7 @@ static int fails;
 static int out_buffers = -1;                 /* asked of h264_vchiq (zero-copy: devkit 0.2.1) */
 static int asked, pending, refuse_open, refuse_send, fail_after = -1, refused, vc_frames, failed;
 static int asked_hb, output_8bit = -1, fail_err = AVERROR_EXTERNAL;   /* hevc_hwdec's stand-in */
+static int prealloc_frames = -1;             /* ... and its prealloc_frames (devkit 0.2.28) */
 static int spare_frames = -1;                /* hevc_hwdec's spare_frames, as asked (devkit 0.2.15) */
 /* the failure given back by send_packet rather than receive_frame: FFmpeg 5.1
    runs a receive_frame decoder (h264_vchiq, hevc_hwdec) inside send_packet,
@@ -71,10 +72,18 @@ static void conv_wait(const hevcdec_frame *f)
         fake_time = f->ready_at;
     }
 }
+static int frame_waits;                       /* hevcdec_frame_wait */
 int hevcdec_frame_done(hevcdec *d, const hevcdec_frame *f)
 {
     (void)d;
     return fake_time >= f->ready_at;
+}
+int hevcdec_frame_wait(hevcdec *d, hevcdec_frame *f)
+{
+    (void)d;
+    frame_waits++;
+    conv_wait(f);
+    return HEVCDEC_OK;
 }
 void hevcdec_get_stats(const hevcdec *d, hevcdec_stats *s)
 {
@@ -302,6 +311,8 @@ int __wrap_avcodec_open2(AVCodecContext *c, const AVCodec *codec, AVDictionary *
         {
             AVDictionaryEntry *es = o && *o ? av_dict_get(*o, "spare_frames", NULL, 0) : NULL;
             spare_frames = es ? atoi(es->value) : -1;
+            es = o && *o ? av_dict_get(*o, "prealloc_frames", NULL, 0) : NULL;
+            prealloc_frames = es ? atoi(es->value) : -1;
         }
         vc_is_hevc = pending == 2;
         pending = 0;
@@ -432,7 +443,7 @@ static void log_line(int level, const char *line)
     }
 }
 
-typedef struct { int end, decoder, decoder_early, jumps, back; unsigned decoded, shown, late, skip_spells, crc, drawn, slips, conv_busy, conv_idle, on_worker; int max_skip, max_q, max_hbq, max_conv; double pos, last, lag_late, rect_time; char info[4096]; char dbg[600]; } run_t;
+typedef struct { int end, decoder, decoder_early, jumps, back; unsigned decoded, shown, late, skip_spells, crc, drawn, slips, conv_busy, conv_idle, on_worker; int max_skip, max_q, max_hbq, max_conv; unsigned polls; double pos, last, lag_late, rect_time; char info[4096]; char dbg[600]; } run_t;
 
 /* each picture shown, drawn (1: 1:1 YUV, as into an overlay; 2: halved, as
    4K into an HD overlay; 3: 32bpp, as into a sprite), its bytes summed */
@@ -559,6 +570,7 @@ static void play(const char *clip, int flags, run_t *out)
     out->slips = st.clock_slips;
     out->conv_busy = st.hb_conv_busy;
     out->on_worker = st.hb_worker_converted;
+    out->polls = st.hb_polls;
     out->conv_idle = st.hb_conv_idle;
     out->rect_time = st.rect_time;
     out->decoder = st.decoder;
@@ -758,9 +770,11 @@ int main(int argc, char **argv)
         CHECK(!vc_dropped && !a.slips, "HEVC block, keeping up: %d dropped, %u clock slips", vc_dropped, a.slips);
         /* the block's frames kept for reuse, not given back to RISC OS
            each picture: as many as reelcore keeps (25 fps: 4 ahead, + 2) */
-        printf("  HEVC block: spare_frames %d\n", spare_frames);
+        printf("  HEVC block: spare_frames %d, prealloc_frames %d\n", spare_frames, prealloc_frames);
         CHECK(spare_frames == 6, "HEVC block: spare_frames %d (want 6: 4 ahead at 25 fps, + 2; hevc_hwdec's own 2 gave "
               "each picture's frame back to RISC OS)", spare_frames);
+        CHECK(prealloc_frames == spare_frames, "HEVC block: prealloc_frames %d (want spare_frames' %d: all made at open)",
+              prealloc_frames, spare_frames);
         /* a slow machine (60 ms a picture shown, at 25 fps): while behind
            the non-reference pictures not decoded at all (skip_frame nonref,
            devkit 0.2.11), never keyframes only (skip_frame nonkey left 4K
@@ -856,20 +870,50 @@ int main(int argc, char **argv)
                 play(argv[3], REELCORE_NO_HEVC_BLOCK, &r1);
                 cpus = 4;
                 reelcore_use_cores();
+                int p0;
                 only_delay_us = 20000;
                 only_most = 0;
                 play(argv[3], 0, &r2);
                 only_delay_us = 0;
+                p0 = (int)r2.polls;
                 printf("  HEVC block, slow conversions on the workers: %u and %u drawn, sums %08x %08x, at most %d at once, "
-                       "%d held at the end\n", r1.drawn, r2.drawn, r1.crc, r2.crc, only_most, hw_live);
+                       "%d held at the end; the block polled %d times waiting for the workers\n", r1.drawn, r2.drawn, r1.crc,
+                       r2.crc, only_most, hw_live, p0);
                 CHECK(only_most >= 2 && only_most <= 3 && r2.drawn == r1.drawn && r2.crc == r1.crc && !hw_live &&
                       !freed_converting && !only_on_main,
                       "slow conversions: at most %d at once (want 2-3), %u/%u drawn, sums %08x/%08x, %d held", only_most,
                       r2.drawn, r1.drawn, r2.crc, r1.crc, hw_live);
+                /* waiting for a converter, the block kept going: it starts its
+                   next phase only when this thread calls into hevcdec, and a
+                   plain wait left it idle (Reel mwc7, 4K 10-bit 60p: nothing
+                   ever got ahead) */
+                CHECK(p0 > 10, "slow conversions: the block polled %d times while waiting for the workers (want more "
+                      "than 10)", p0);
+            }
+            /* the block's latency (0.06 s) and a stall: pictures fall due
+               before the block is done with them. Each is waited for from
+               the block and then converted on a worker, not converted on
+               this thread with the block busy (mwc7) */
+            {
+                run_t r3;
+                int c0 = to_i420_calls + to_half_calls, w0 = frame_waits;
+                draw_mode = 1;
+                hb_latency = 0.06;
+                hiccup_at = 0.5;
+                play(argv[2], 0, &r3);
+                hb_latency = 0;
+                hiccup_at = -1;
+                c0 = to_i420_calls + to_half_calls - c0;
+                w0 = frame_waits - w0;
+                printf("  HEVC block on the workers, 0.06 s latency, a stall: %u drawn, %u on the workers, %d converted by "
+                       "this thread, %d waited for from the block, end %d\n", r3.drawn, r3.on_worker, c0, w0, r3.end);
+                CHECK(r3.drawn > 10 && r3.end && c0 == 0 && w0 > 0 && !hw_live,
+                      "on the workers, with latency: %u drawn, %d converted by this thread (want 0), %d waited for from "
+                      "the block (want some), end %d, %d held", r3.drawn, c0, w0, r3.end, hw_live);
             }
             cpus = 1;
             reelcore_use_cores();
-            asked_hb -= 10;                      /* (ten more uses of the block above) */
+            asked_hb -= 11;                      /* (eleven more uses of the block above) */
             /* the stats panel on: the same pictures again, each pixel
                converted once, every part from one of the block's columns:
                the panel's rectangle into cached memory, blended there and
@@ -1007,6 +1051,8 @@ int main(int argc, char **argv)
                 int spare_big, spare_small;
                 play(argv[6], 0, &big);
                 spare_big = spare_frames;
+                CHECK(prealloc_frames == spare_big, "over 1080p: prealloc_frames %d, spare_frames %d (want the same)",
+                      prealloc_frames, spare_big);
                 play(argv[5], 0, &small);
                 spare_small = spare_frames;
                 asked_hb -= 2;
