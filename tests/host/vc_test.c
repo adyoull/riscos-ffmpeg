@@ -43,6 +43,7 @@ static int fails;
 static int out_buffers = -1;                 /* asked of h264_vchiq (zero-copy: devkit 0.2.1) */
 static int asked, pending, refuse_open, refuse_send, fail_after = -1, refused, vc_frames, failed;
 static int asked_hb, output_8bit = -1, fail_err = AVERROR_EXTERNAL;   /* hevc_hwdec's stand-in */
+static int spare_frames = -1;                /* hevc_hwdec's spare_frames, as asked (devkit 0.2.15) */
 /* the failure given back by send_packet rather than receive_frame: FFmpeg 5.1
    runs a receive_frame decoder (h264_vchiq, hevc_hwdec) inside send_packet,
    so that's where a real one's error comes back first */
@@ -286,6 +287,10 @@ int __wrap_avcodec_open2(AVCodecContext *c, const AVCodec *codec, AVDictionary *
         out_buffers = e ? atoi(e->value) : -1;
         output_8bit = e8 ? atoi(e8->value) : -1;
         output_hw = eh ? atoi(eh->value) : -1;
+        {
+            AVDictionaryEntry *es = o && *o ? av_dict_get(*o, "spare_frames", NULL, 0) : NULL;
+            spare_frames = es ? atoi(es->value) : -1;
+        }
         vc_is_hevc = pending == 2;
         pending = 0;
         if (refuse_open)
@@ -735,6 +740,11 @@ int main(int argc, char **argv)
               "HEVC block: asked %d (h264_vchiq %d), end %d, %u of %u decoded, output_8bit %d, '%s', stats %d %d", asked_hb,
               asked - asked0, a.end, a.decoded, href.decoded, output_8bit, decoder_line(a.info), a.decoder_early, a.decoder);
         CHECK(!vc_dropped && !a.slips, "HEVC block, keeping up: %d dropped, %u clock slips", vc_dropped, a.slips);
+        /* the block's frames kept for reuse, not given back to RISC OS
+           each picture: as many as reelcore keeps (25 fps: 4 ahead, + 2) */
+        printf("  HEVC block: spare_frames %d\n", spare_frames);
+        CHECK(spare_frames == 6, "HEVC block: spare_frames %d (want 6: 4 ahead at 25 fps, + 2; hevc_hwdec's own 2 gave "
+              "each picture's frame back to RISC OS)", spare_frames);
         /* a slow machine (60 ms a picture shown, at 25 fps): while behind
            the non-reference pictures not decoded at all (skip_frame nonref,
            devkit 0.2.11), never keyframes only (skip_frame nonkey left 4K
@@ -954,11 +964,17 @@ int main(int argc, char **argv)
                fps; argv[5]: 320x180 at 60 fps.) */
             if (argc > 6) {
                 run_t big, small;
+                int spare_big, spare_small;
                 play(argv[6], 0, &big);
+                spare_big = spare_frames;
                 play(argv[5], 0, &small);
+                spare_small = spare_frames;
                 asked_hb -= 2;
-                printf("  HEVC block over 1080p: up to %d pictures waiting, %u shown of %u; at 320x180, up to %d\n",
-                       big.max_q, big.shown, big.decoded, small.max_q);
+                printf("  HEVC block over 1080p: up to %d pictures waiting, %u shown of %u; at 320x180, up to %d; "
+                       "spare_frames %d (60 fps, 320x180: %d)\n", big.max_q, big.shown, big.decoded, small.max_q, spare_big,
+                       spare_small);
+                CHECK(spare_small == 10 && spare_big == 8, "spare_frames at 60 fps: %d at 320x180 (want 8 ahead + 2), "
+                      "%d over 1080p (want 6 ahead + 2)", spare_small, spare_big);
                 CHECK(big.max_q >= 6 && big.max_q <= 7 && big.end && big.shown + 2 >= big.decoded && small.max_q >= 8,
                       "HEVC block over 1080p: up to %d waiting (want 6-7), %u shown of %u, end %d; 320x180 60 fps: up to %d "
                       "(want 8 or more)", big.max_q, big.shown, big.decoded, big.end, small.max_q);

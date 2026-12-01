@@ -971,6 +971,22 @@ static AVCodecContext *open_video_decoder(ReelCore *v, AVStream *st)
            shown, straight into the overlay (halved for 4K) */
         av_dict_set_int(&opts, "output_hw", 1, 0);
 #endif
+        {
+            /* the block's frames kept for reuse when they come back, rather
+               than given back to RISC OS and claimed again (devkit 0.2.15's
+               spare_frames, 2 unless asked): enough for the pictures
+               reelcore keeps (those decoded ahead, the one shown, one coming
+               in). With 2, each picture Reel let go gave its frame back
+               and the next claimed one again: thousands of
+               Service_PagesUnsafe a second (Multicore's mwc4 results), and
+               a 4K frame (12.6-16.6 MB) claimed each picture. Above 1080p
+               no more than are kept ahead there (HB_4K_AHEAD). */
+            AVRational fr = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
+            int ahead = pics_for(fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25);
+            if ((int64_t)st->codecpar->width * st->codecpar->height > 1920 * 1088 && ahead > HB_4K_AHEAD)
+                ahead = HB_4K_AHEAD;
+            av_dict_set_int(&opts, "spare_frames", ahead + 2 > 32 ? 32 : ahead + 2, 0);
+        }
         c = open_with_opts(st, vc, &opts);
         av_dict_free(&opts);
         if (c) {

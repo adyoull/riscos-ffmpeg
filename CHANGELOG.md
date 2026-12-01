@@ -5,6 +5,16 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **The HEVC block's frames kept for reuse** (Multicore's mwc4 results:
+  4K HEVC about 10 pictures a second, and 1,500 to 5,700
+  `Service_PagesUnsafe` a second on the HEVC path, with or without MWC).
+  hevc_hwdec gives a frame back to RISC OS when more than `spare_frames`
+  are free (devkit 0.2.15; 2 unless asked), so each picture Reel let go
+  gave its frame back and the next claimed one again: 12.6-16.6 MB at 4K.
+  reelcore now asks for as many as it keeps (the pictures decoded ahead,
+  + 2; above 1080p HB_4K_AHEAD + 2), as it does for the VideoCore's
+  `out_buffers`; the most it holds is as before. `vc_test`: 6 at 25 fps,
+  10 at 60, 8 over 1080p. Not yet measured on a Pi.
 - **riscos-reelhwaccel devkit 0.2.26** (with 0.2.25; ReelHWAccel's
   handoffs): hevcdec 0.1.18, vcdec 0.4.12, vcenc 0.1.7. Zero copy for
   `h264_encvchiq` both ways (no bulk transfers: ReelEdit's part-way
