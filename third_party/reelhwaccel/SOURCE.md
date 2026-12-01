@@ -14,6 +14,18 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.26, `riscos-reelhwaccel-devkit-0.2.26.tgz` (sha256
+  8d1c285721edac7b2bb257ffae0bcfad6e62f1b31f28e6dba6898a2419c4d731, from
+  the devkit's dist/r64, before its GitHub release; includes 0.2.25):
+  hevcdec 0.1.18, vcdec 0.4.12, vcenc 0.1.7. hevcdec_frame_prepare and
+  the _only conversions (a prepared frame converted on any thread, with
+  no SWIs and nothing of the decoder's; the cache cleaned by address at
+  prepare, so the clean reaches every core); 0.2.25: zero copy for
+  h264_encvchiq both ways and for h264_vchiq's input, timestamps kept,
+  HEVC's slices to Linux's rpivid in one request (ROL). The patches
+  0001-0003 are as in 0.2.24, so 0021, 0023 and 0027 are unchanged; the
+  headers (new fields at the ends of the stats and of hevcdec_config)
+  and the libraries replaced.
 - Devkit 0.2.24, `riscos-reelhwaccel-devkit-0.2.24.tgz` (sha256
   0f736b14dc8f3f02cd7ab128a718aa1200656e3a2e98715939e4cf8ed0b58fa7, from
   the devkit's dist/r61, before its GitHub release): vcenc 0.1.6 (vcdec

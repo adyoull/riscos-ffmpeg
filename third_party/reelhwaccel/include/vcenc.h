@@ -34,7 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCENC_VERSION "0.1.6"
+#define VCENC_VERSION "0.1.7"
 
 /* results (as vcdec's) */
 #define VCENC_OK           0
@@ -59,6 +59,8 @@
 #define VCENC_LOG_MESSAGES    4u    /* every MMAL message to the log */
 #define VCENC_NO_GPU_MEM_CHECK 8u   /* open even if gpu_mem looks too small for the size */
 #define VCENC_PCI            16u    /* buffers in PCI_RAMAlloc memory, not Physical Memory Pools */
+#define VCENC_NO_DIRECT      32u    /* (0.1.7) pictures and packets by bulk transfer, not read and written
+                                       by the encoder straight from vcenc's buffers (zero copy, Linux's way) */
 
 /* vcenc_send's flags */
 #define VCENC_FORCE_KEY       1u    /* this picture a keyframe (IDR) */
@@ -103,6 +105,11 @@ typedef struct {
     int rate_control_running;   /* (0.1.2) constant was set once the encoder was running */
     unsigned headers_repeated;  /* (0.1.1) keyframe packets with SPS and PPS put in front */
     unsigned keys_asked;        /* (0.1.6) keyframes asked for (VCENC_FORCE_KEY) */
+    /* (0.1.7) zero copy, as Linux's driver: the encoder reads each picture straight from vcenc's
+       input buffers, and writes the packets straight into its output buffers (through the
+       VideoCore's shared memory service), so no bulk transfers. direct_in, direct_out: set up;
+       direct: the output buffers that came that way */
+    unsigned direct_in, direct_out, direct;
 } vcenc_stats;
 
 void vcenc_config_init(vcenc_config *c);

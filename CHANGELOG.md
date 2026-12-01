@@ -5,6 +5,14 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **riscos-reelhwaccel devkit 0.2.26** (with 0.2.25; ReelHWAccel's
+  handoffs): hevcdec 0.1.18, vcdec 0.4.12, vcenc 0.1.7. Zero copy for
+  `h264_encvchiq` both ways (no bulk transfers: ReelEdit's part-way
+  stalls may have been there) and for `h264_vchiq`'s input; timestamps
+  kept; on RISC OS on Linux each HEVC picture's slices go to rpivid in
+  one request. And `hevcdec_frame_prepare` with the `_only`
+  conversions, which reelcore uses below. The patches are unchanged;
+  the headers and libraries replaced.
 - **The Raspberry Pi 4's other cores** (Multicore's MWC module, with
   UnixLib 5.0.3.13-rc9: `pthread_mwc_default_np`,
   `pthread_attr_setmwc_np`; Multicore's handoff). Multicore measured

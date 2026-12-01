@@ -32,7 +32,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCDEC_VERSION "0.4.11"
+#define VCDEC_VERSION "0.4.12"
 
 /* results */
 #define VCDEC_OK           0
@@ -66,6 +66,8 @@
 #define VCDEC_OUT_EARLY     1024u   /* (0.4.8's trial; since 0.4.9 the default, so this does nothing) */
 #define VCDEC_OUT_AFTER_EFCH 2048u  /* (0.4.9) the old start: the output buffers to the decoder only after
                                        its first format change, or 200 cs (Reel Edit's 2 s wait) */
+#define VCDEC_NO_DIRECT_IN  4096u   /* (0.4.12) the stream by bulk transfer, not read by the decoder from
+                                       vcdec's buffers itself (zero copy on the input, as Linux) */
 #define VCDEC_NO_DIRECT      512u   /* (0.4.5) no direct output: every picture by bulk transfer,
                                        as before 0.4.5 */
 
@@ -126,6 +128,9 @@ typedef struct {
        first picture; times the 200 cs wait ran out with no format change */
     int efch_cs, first_cs;
     unsigned efch_aus, efch_waits;
+    /* (0.4.12) direct input: the decoder reads the stream straight from
+       vcdec's buffers (zero copy on the input, as Linux) */
+    unsigned direct_in;
 } vcdec_stats;
 
 void vcdec_config_init(vcdec_config *c);
