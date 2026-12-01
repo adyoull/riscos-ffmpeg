@@ -975,7 +975,8 @@ static AVCodecContext *open_video_decoder(ReelCore *v, AVStream *st)
         {
             /* the block's frames kept for reuse when they come back, rather
                than given back to RISC OS and claimed again (devkit 0.2.15's
-               spare_frames, 2 unless asked): enough for the pictures
+               spare_frames; 8 unless asked since devkit 0.2.27, 2
+               before): enough for the pictures
                reelcore keeps (those decoded ahead, the one shown, one coming
                in). With 2, each picture Reel let go gave its frame back
                and the next claimed one again: thousands of

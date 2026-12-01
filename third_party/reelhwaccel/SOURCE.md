@@ -14,6 +14,16 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.27, `riscos-reelhwaccel-devkit-0.2.27.tgz` (sha256
+  a0b26c542961efbaa8f17862a7d9beb898c7abc2efa1057bf94e7e9b7a51da65, from
+  the devkit's dist/r65, before its GitHub release): hevcdec 0.1.19
+  (`hevcdec_stats.phys_low`/`phys_high`, at the end), vcdec 0.4.12 and
+  vcenc 0.1.7 as before (libvcdec.a rebuilt). hevc_hwdec's
+  `spare_frames` defaults to 8 rather than 2, so ffmpeg, ffplay and
+  Strada no longer give a frame back and claim it again for almost every
+  picture (Reel passes its own). Patch 0023 is the devkit's new
+  `ffmpeg/0002-avcodec-hevc_hwdec.patch`; 0021 and 0027 unchanged; the
+  header, README and libraries replaced.
 - Devkit 0.2.26, `riscos-reelhwaccel-devkit-0.2.26.tgz` (sha256
   8d1c285721edac7b2bb257ffae0bcfad6e62f1b31f28e6dba6898a2419c4d731, from
   the devkit's dist/r64, before its GitHub release; includes 0.2.25):

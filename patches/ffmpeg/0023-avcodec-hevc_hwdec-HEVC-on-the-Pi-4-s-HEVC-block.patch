@@ -1,4 +1,4 @@
-From 9cc0359a2569bcfccc5f161198827213224f51c8 Mon Sep 17 00:00:00 2001
+From 1c18d35f0f5886a0a748c4bb589d71b31b3b10b5 Mon Sep 17 00:00:00 2001
 From: Andrew Youll <andrewyoull86@gmail.com>
 Date: Sat, 3 Oct 2026 08:43:26 +0100
 Subject: [PATCH] avcodec: hevc_hwdec, HEVC on the Raspberry Pi 4's HEVC block
@@ -14,12 +14,12 @@ given out as YUV420P frames (YUV420P10 for 10-bit streams).
  configure               |    8 +
  libavcodec/Makefile     |    1 +
  libavcodec/allcodecs.c  |    1 +
- libavcodec/hevc_hwdec.c | 1009 +++++++++++++++++++++++++++++++++++++++
+ libavcodec/hevc_hwdec.c | 1013 +++++++++++++++++++++++++++++++++++++++
  libavcodec/hevcdec.c    |   10 +
  libavcodec/hwaccels.h   |    1 +
  libavutil/pixdesc.c     |    4 +
  libavutil/pixfmt.h      |    6 +
- 8 files changed, 1040 insertions(+)
+ 8 files changed, 1044 insertions(+)
  create mode 100644 libavcodec/hevc_hwdec.c
 
 diff --git a/configure b/configure
@@ -95,10 +95,10 @@ index 5014510..8c7dd31 100644
  extern const FFCodec ff_hevc_v4l2m2m_decoder;
 diff --git a/libavcodec/hevc_hwdec.c b/libavcodec/hevc_hwdec.c
 new file mode 100644
-index 0000000..5290471
+index 0000000..874c988
 --- /dev/null
 +++ b/libavcodec/hevc_hwdec.c
-@@ -0,0 +1,1009 @@
+@@ -0,0 +1,1013 @@
 +/*
 + * hevc_hwdec: HEVC decoded by the Raspberry Pi 4's HEVC block on RISC OS
 + * (hevcdec, from riscos-reelhwaccel), as two parts:
@@ -642,7 +642,11 @@ index 0000000..5290471
 +/* a frame of FFmpeg's freed: its hevcdec frame free again, and given back
 +   to RISC OS (hevcdec_frame_free) if more than spare_frames are free: a 4K
 +   10-bit frame is 16.6 MB of memory and logical address space, and the
-+   pool otherwise stays at the most a player ever held */
++   pool otherwise stays at the most a player ever held. (devkit 0.2.27)
++   The default is 8, not 2: a player that keeps pictures decoded ahead
++   lets one go as each is shown, so with 2 a frame was given back and made
++   again for almost every picture, and making one costs about 0.2 s at 4K
++   (claiming its pages: Multicore counted a Service_PagesUnsafe a page) */
 +static void pool_release(void *opaque, uint8_t *data)
 +{
 +    HWDecShared *sh = opaque;
@@ -1066,7 +1070,7 @@ index 0000000..5290471
 +#define VD AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
 +static const AVOption options[] = {
 +    { "spare_frames", "free frames kept for reuse; more are given back to RISC OS (32: keep them all)",
-+      OFFSET(spare_frames), AV_OPT_TYPE_INT, { .i64 = 2 }, 0, 32, VD },
++      OFFSET(spare_frames), AV_OPT_TYPE_INT, { .i64 = 8 }, 0, 32, VD },
 +    { "pipelined", "give pictures to the block without waiting for each", OFFSET(pipelined), AV_OPT_TYPE_BOOL,
 +      { .i64 = 1 }, 0, 1, VD },
 +    { "cached_frames", "the block's frames cacheable (much quicker to convert)", OFFSET(cached_frames),

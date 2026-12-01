@@ -17,6 +17,15 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   10 at 60, 8 over 1080p. On the Pi (Multicore, mwc5): 0-40 a second
   while playing, and 4K 8-bit 30p at 30 a second (about 10 before); the
   calls left are at opening (ReelHWAccel's).
+- **riscos-reelhwaccel devkit 0.2.27** (ReelHWAccel's handoff):
+  hevcdec 0.1.19. hevc_hwdec's `spare_frames` now defaults to 8 rather
+  than 2, so ffmpeg, ffplay and Strada keep the HEVC block's frames for
+  reuse as Reel does, rather than claiming one (12.6-16.6 MB at 4K) for
+  almost every picture; it keeps no more than a player held at once.
+  Reel still asks for its own number. The cost left is at opening: about
+  0.2-0.3 s a 4K frame, 65-100 µs a page claimed, measured on a Pi 4
+  (HEVCTest 0.1.19). Patch 0023 replaced; the header and libraries
+  replaced.
 - **riscos-reelhwaccel devkit 0.2.26** (with 0.2.25; ReelHWAccel's
   handoffs): hevcdec 0.1.18, vcdec 0.4.12, vcenc 0.1.7. Zero copy for
   `h264_encvchiq` both ways (no bulk transfers: ReelEdit's part-way

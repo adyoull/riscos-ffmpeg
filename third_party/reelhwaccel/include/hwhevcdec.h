@@ -15,6 +15,7 @@
  *     hevcdec_frame_to_i420(d, f, planes, strides)
  *   hevcdec_close(d);
  *
+ * 0.1.19: stats.phys_low/phys_high (where the block's buffers are).
  * 0.1.18: converting on another thread (MWC's worker cores, say):
  * hevcdec_frame_prepare on the decoder's thread, then the _only
  * conversions anywhere.
@@ -66,7 +67,7 @@
 #include <stdint.h>
 #include "hevc_ctrls.h"
 
-#define HEVCDEC_VERSION "0.1.18"
+#define HEVCDEC_VERSION "0.1.19"
 
 #define HEVCDEC_OK           0
 #define HEVCDEC_ERROR       -1   /* hevcdec_error says why */
@@ -136,6 +137,8 @@ typedef struct {
     /* (0.1.17, Linux's rpivid) pictures given to it whole (all their slices in one request), and
        slice by slice (one request each, the frame held between: they didn't fit one) */
     unsigned lx_whole, lx_by_slice;
+    /* (0.1.19, the block) the physical addresses of the buffers made: lowest, and highest + 1 */
+    uint32_t phys_low, phys_high;
 } hevcdec_stats;
 
 #define HEVCDEC_BACKEND_BLOCK 0
