@@ -14,7 +14,9 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   reelcore now asks for as many as it keeps (the pictures decoded ahead,
   + 2; above 1080p HB_4K_AHEAD + 2), as it does for the VideoCore's
   `out_buffers`; the most it holds is as before. `vc_test`: 6 at 25 fps,
-  10 at 60, 8 over 1080p. Not yet measured on a Pi.
+  10 at 60, 8 over 1080p. On the Pi (Multicore, mwc5): 0-40 a second
+  while playing, and 4K 8-bit 30p at 30 a second (about 10 before); the
+  calls left are at opening (ReelHWAccel's).
 - **riscos-reelhwaccel devkit 0.2.26** (with 0.2.25; ReelHWAccel's
   handoffs): hevcdec 0.1.18, vcdec 0.4.12, vcenc 0.1.7. Zero copy for
   `h264_encvchiq` both ways (no bulk transfers: ReelEdit's part-way
@@ -82,6 +84,11 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     machine: the same pictures as FFmpeg's on the ARM, none converted by
     the main thread or through `_only` there, none unprepared, none
     given back while converted, all given back. Mutation-checked.
+    A converter a worker core (3 on a Pi 4), each with a picture in hand
+    and one more waiting: one wasn't enough for 4K 10-bit at 60 fps (a
+    halved picture about 18 ms, one due every 16.7; Multicore's mwc5
+    results: 12-42 a second with MWC, 60 without). `vc_test`: with each
+    conversion made slow, 3 at once, the same pictures.
   - `reelcore_use_cores_decoding()`, for a program that places its own
     threads (Strada, the web browser: its handoff): only the threads
     reelcore's decoding makes go to the worker cores. UnixLib's program

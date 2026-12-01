@@ -169,8 +169,11 @@ int hevcdec_frame_to_i420_half(hevcdec *d, const hevcdec_frame *f, uint8_t *cons
    main one: a worker), conversions of frames not prepared, and frames
    given back while converted. */
 #include <pthread.h>
+#include <unistd.h>
 static pthread_t main_thread;
 static int prepare_calls, only_calls, only_half_calls, only_on_main, only_unprepared;
+static int only_delay_us;                     /* each conversion takes this long (real time), to overlap */
+static int only_now, only_most;               /* conversions at once now, and the most seen */
 int hevcdec_frame_prepare(hevcdec *d, const hevcdec_frame *f)
 {
     (void)d;
@@ -189,6 +192,14 @@ static int only_conv(const hevcdec_frame *cf, uint8_t *const planes[3], const in
         return only_unprepared++, HEVCDEC_ERROR;
     if (pthread_equal(pthread_self(), main_thread))
         only_on_main++;
+    {
+        int now = __atomic_add_fetch(&only_now, 1, __ATOMIC_SEQ_CST), most;
+        while ((most = __atomic_load_n(&only_most, __ATOMIC_SEQ_CST)) < now &&
+               !__atomic_compare_exchange_n(&only_most, &most, now, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+            ;
+    }
+    if (only_delay_us)
+        usleep(only_delay_us);
     f->converting = 1;
     for (int p = 0; p < 3; p++) {
         int pw = p ? (w + 1) / 2 : w, ph = p ? (h + 1) / 2 : h, px = p ? x / 2 : x, py = p ? y / 2 : y;
@@ -203,6 +214,7 @@ static int only_conv(const hevcdec_frame *cf, uint8_t *const planes[3], const in
         }
     }
     f->converting = 0;
+    __atomic_sub_fetch(&only_now, 1, __ATOMIC_SEQ_CST);
     return HEVCDEC_OK;
 }
 int hevcdec_frame_to_i420_only(const hevcdec_frame *f, uint8_t *const planes[3], const int strides[3], int x, int y,
@@ -827,9 +839,30 @@ int main(int argc, char **argv)
                     if (draw_mode == 2 && k == 0)
                         CHECK(only_half_calls - oh0 > 0, "on a worker, halved: no halved conversions on the worker");
                 }
+            /* several converters (one a worker, three with 4 cores): with
+               each conversion slow (20 ms), they overlap; the same pictures */
+            {
+                run_t r1, r2;
+                cpus = 1;
+                reelcore_use_cores();
+                draw_mode = 1;
+                play(argv[3], REELCORE_NO_HEVC_BLOCK, &r1);
+                cpus = 4;
+                reelcore_use_cores();
+                only_delay_us = 20000;
+                only_most = 0;
+                play(argv[3], 0, &r2);
+                only_delay_us = 0;
+                printf("  HEVC block, slow conversions on the workers: %u and %u drawn, sums %08x %08x, at most %d at once, "
+                       "%d held at the end\n", r1.drawn, r2.drawn, r1.crc, r2.crc, only_most, hw_live);
+                CHECK(only_most >= 2 && only_most <= 3 && r2.drawn == r1.drawn && r2.crc == r1.crc && !hw_live &&
+                      !freed_converting && !only_on_main,
+                      "slow conversions: at most %d at once (want 2-3), %u/%u drawn, sums %08x/%08x, %d held", only_most,
+                      r2.drawn, r1.drawn, r2.crc, r1.crc, hw_live);
+            }
             cpus = 1;
             reelcore_use_cores();
-            asked_hb -= 9;                       /* (nine more uses of the block above) */
+            asked_hb -= 10;                      /* (ten more uses of the block above) */
             /* the stats panel on: the same pictures again, each pixel
                converted once, every part from one of the block's columns:
                the panel's rectangle into cached memory, blended there and

@@ -263,8 +263,9 @@ struct ReelCore {
         AVFrame *out;                  /* what it becomes */
         int half;                      /* halved (hevcdec_frame_to_i420_half_only) */
         int state;                     /* PRE_FREE, PRE_QUEUED, PRE_RUNNING, PRE_DONE, PRE_FAILED */
-    } pre[3];
-    pthread_t pre_th;
+    } pre[4];                          /* (a converter each, and one more waiting) */
+    pthread_t pre_th[3];               /* the converters: one a worker core, at most 3 */
+    int pre_nth;                       /* how many were started */
     int pre_started, pre_quit;
     pthread_mutex_t pre_lock;
     pthread_cond_t pre_go, pre_done;   /* a job for the converter; a job finished */
@@ -2588,7 +2589,12 @@ static AVFrame *hw_soft(const AVFrame *f)
 #ifdef REELCORE_HEVCDEC
 enum { PRE_FREE, PRE_QUEUED, PRE_RUNNING, PRE_DONE, PRE_FAILED };
 #define PRE_JOBS  ((int)(sizeof(((ReelCore *)0)->pre) / sizeof(((ReelCore *)0)->pre[0])))
-#define PRE_AHEAD 2                        /* how many of the pictures waiting are looked at */
+/* The pictures waiting that are looked at, and the jobs that may be in
+   hand: one a converter and one more. One converter wasn't enough for 4K
+   10-bit at 60 fps (a halved picture about 18 ms, one due every 16.7:
+   pictures fell due unconverted and the main thread converted them with
+   the block busy, at twice the time; Multicore's mwc5 results). */
+#define PRE_AHEAD(v) ((v)->pre_nth + 1)
 
 static void *pre_thread(void *arg)
 {
@@ -2684,19 +2690,22 @@ static void pre_submit(ReelCore *v)
 {
     if (!pre_on(v))
         return;
-    for (int k = 0; k < v->qn && k < PRE_AHEAD; k++) {
+    for (int k = 0; k < v->qn && k < (v->pre_started ? PRE_AHEAD(v) : 2); k++) {
         AVFrame *f = v->q[k], *out;
         const hevcdec_frame *hf;
         struct PreJob *j = NULL;
         int x, y, w, h, half;
         if (!hw_frame(f))
             continue;
-        pthread_mutex_lock(&v->pre_lock);
-        if (!pre_job_of(v, f))
-            for (int i = 0; i < PRE_JOBS && !j; i++)
-                if (v->pre[i].state == PRE_FREE)
-                    j = &v->pre[i];
-        pthread_mutex_unlock(&v->pre_lock);
+        if (v->pre_started) {
+            pthread_mutex_lock(&v->pre_lock);
+            if (!pre_job_of(v, f))
+                for (int i = 0; i < PRE_AHEAD(v) && i < PRE_JOBS && !j; i++)
+                    if (v->pre[i].state == PRE_FREE)
+                        j = &v->pre[i];
+            pthread_mutex_unlock(&v->pre_lock);
+        } else
+            j = &v->pre[0];               /* (the first: none started yet) */
         if (!j)
             continue;                     /* (being converted already, or no job free) */
         hf = (const hevcdec_frame *)f->data[3];
@@ -2727,9 +2736,14 @@ static void pre_submit(ReelCore *v)
                 av_frame_free(&out);
                 return;
             }
+            int want = cores - 1 > 3 ? 3 : cores - 1;     /* a converter a worker core */
+            v->pre_quit = 0;
             own_threads(1);               /* (reelcore_use_cores_decoding: ours, onto the workers) */
-            v->pre_started = pthread_create(&v->pre_th, NULL, pre_thread, v) == 0;
+            for (v->pre_nth = 0; v->pre_nth < want; v->pre_nth++)
+                if (pthread_create(&v->pre_th[v->pre_nth], NULL, pre_thread, v) != 0)
+                    break;
             own_threads(0);
+            v->pre_started = v->pre_nth > 0;
             if (!v->pre_started) {
                 av_frame_free(&out);
                 return;
@@ -2771,9 +2785,11 @@ static void pre_close(ReelCore *v)
     pre_stop(v);
     pthread_mutex_lock(&v->pre_lock);
     v->pre_quit = 1;
-    pthread_cond_signal(&v->pre_go);
+    pthread_cond_broadcast(&v->pre_go);
     pthread_mutex_unlock(&v->pre_lock);
-    pthread_join(v->pre_th, NULL);
+    for (int i = 0; i < v->pre_nth; i++)
+        pthread_join(v->pre_th[i], NULL);
+    v->pre_nth = 0;
     pthread_mutex_destroy(&v->pre_lock);
     pthread_cond_destroy(&v->pre_go);
     pthread_cond_destroy(&v->pre_done);
