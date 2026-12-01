@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>                       /* (sysconf) */
 
 #include "libavformat/avformat.h"
 #include "libavfilter/avfilter.h"
@@ -827,6 +828,56 @@ static void timer_set(ReelCore *v, double pts)
 
 /* ---------------------------------------------------------------- open */
 
+/* ---------------------------------------------------------------- cores */
+
+/* UnixLib 5.0.3.13-rc9 and later, with Multicore's MWC module: a thread
+   runs on another core of the Pi 4 (MWC: pthread_mwc_default_np for every
+   thread the program makes, pthread_attr_setmwc_np (attr, 0) to keep one
+   on the program's own core). Weak, so that reelcore still links with an
+   older UnixLib, where they're absent and nothing changes. */
+int pthread_mwc_default_np(int on) __attribute__((weak));
+int pthread_attr_setmwc_np(pthread_attr_t *attr, int on) __attribute__((weak));
+
+static int cores = 1;                 /* reelcore_use_cores: cores to decode on */
+
+int reelcore_use_cores(void)
+{
+    long n;
+    if (!pthread_mwc_default_np || pthread_mwc_default_np(1) != 0)
+        return cores = 1;
+    n = sysconf(_SC_NPROCESSORS_ONLN);    /* workers + 1 with MWC, else 1 */
+    return cores = n > 1 ? (n > 8 ? 8 : (int)n) : 1;
+}
+
+/* Threads for a decoder: one (none of its own) for sound, subtitles and the
+   hardware decoders, and without other cores (threads on one core only add
+   switching); else one a core, except dav1d, quickest with 3 (Multicore's
+   measurements on a Pi 4: 56 fps for 1080p AV1 against 23 on one core). */
+static int decoder_threads(const AVCodec *codec)
+{
+    if (cores <= 1 || codec->type != AVMEDIA_TYPE_VIDEO || (codec->capabilities & AV_CODEC_CAP_HARDWARE))
+        return 1;
+    if (!strcmp(codec->name, "libdav1d"))
+        return cores < 3 ? cores : 3;
+    return cores;
+}
+
+/* A thread that stays on the program's own core: it makes SWIs (sockets,
+   AcornSSL), which an MWC worker would have to send back to it one by one */
+static int create_home_thread(pthread_t *th, void *(*fn)(void *), void *arg)
+{
+    pthread_attr_t attr;
+    int r;
+    if (!pthread_attr_setmwc_np || pthread_attr_init(&attr) != 0)
+        return pthread_create(th, NULL, fn, arg);
+    pthread_attr_setmwc_np(&attr, 0);
+    r = pthread_create(th, &attr, fn, arg);
+    pthread_attr_destroy(&attr);
+    return r;
+}
+
+/* ---------------------------------------------------------------- open */
+
 static AVCodecContext *open_with_opts(AVStream *st, const AVCodec *codec, AVDictionary **opts)
 {
     AVCodecContext *c;
@@ -837,7 +888,7 @@ static AVCodecContext *open_with_opts(AVStream *st, const AVCodec *codec, AVDict
         return NULL;
     }
     c->pkt_timebase = st->time_base;
-    c->thread_count = 1;              /* one core; no point in threads */
+    c->thread_count = decoder_threads(codec);   /* 1 unless there are other cores */
     if (avcodec_open2(c, codec, opts) < 0)
         avcodec_free_context(&c);
     return c;
@@ -1645,7 +1696,7 @@ static struct Net *net_new(ReelCore *v)
 static ReelCore *net_start(ReelCore *v, int flags)
 {
     struct Net *n = v->net;
-    if (pthread_create(&n->th, NULL, net_thread, v) != 0) {
+    if (create_home_thread(&n->th, net_thread, v) != 0) {
         set_error("%s", "can't start reading");
         reelcore_close(v);
         return NULL;
@@ -2030,6 +2081,8 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->hb_conv_idle_time = v->t_conv_idle / 1e6;
     st->rect_time = v->t_rect / 1e6;
     st->send_time = v->t_send / 1e6;
+    st->threads = v->vdec ? v->vdec->thread_count : 0;
+    st->cores = cores;
 #ifdef REELCORE_HEVCDEC
     if (v->cur && hw_frame(v->cur)) {          /* the block's own: conversions that waited, cleans */
         hevcdec_stats hs;
@@ -2194,7 +2247,9 @@ int reelcore_media_info(const ReelCore *v, char *buf, int size)
             ADD("Decoder\tHEVC block (hevc_hwdec%s)\n", via);
         }
         else
-            ADD("Decoder\t%s, 1 thread%s\n", v->vdec && v->vdec->codec ? v->vdec->codec->name : "?",
+            ADD("Decoder\t%s, %d thread%s%s%s\n", v->vdec && v->vdec->codec ? v->vdec->codec->name : "?",
+                v->vdec ? v->vdec->thread_count : 1, v->vdec && v->vdec->thread_count > 1 ? "s" : "",
+                v->vdec && v->vdec->thread_count > 1 && cores > 1 ? " (MWC: on the worker cores)" : "",
                 v->vc_failed ? " (the VideoCore failed part way)" : v->hb_failed ? " (the HEVC block failed part way)" : "");
         if (v->vdec && v->vdec->has_b_frames)
             ADD("Reordering\t%d frame%s (B-frames)\n", v->vdec->has_b_frames, v->vdec->has_b_frames == 1 ? "" : "s");

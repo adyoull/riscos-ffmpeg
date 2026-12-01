@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <andrewyoull86@gmail.com>
+Date: Mon, 1 Dec 2026 18:00:00 +0000
+Subject: [PATCH] fftools: RISC OS: the Pi 4's worker cores (MWC) for threads
+
+With Multicore's MWC module and UnixLib 5.0.3.13-rc9 or later, a RISC OS
+program's threads can run on the Raspberry Pi 4's other cores. ffmpeg
+and ffplay ask for that at the start of main (pthread_mwc_default_np,
+weak, so an older UnixLib links and nothing changes), unless
+FFmpeg5$NoMWC is set. UnixLib then says workers + 1 for
+sysconf(_SC_NPROCESSORS_ONLN), so the automatic thread counts follow.
+Without MWC every thread stays on the program's own core, as before.
+---
+--- a/fftools/cmdutils.c
++++ b/fftools/cmdutils.c
+@@ -84,6 +84,24 @@
+     vfprintf(stdout, fmt, vl);
+ }
+ 
++#ifdef __riscos__
++/* UnixLib 5.0.3.13-rc9 and later, with Multicore's MWC module on a Pi 4:
++ * every thread the program then makes runs on the worker cores. Weak, so
++ * the tools still link with an older UnixLib, where nothing changes. */
++int pthread_mwc_default_np(int on) __attribute__((weak));
++#endif
++
++void use_worker_cores(void)
++{
++#ifdef __riscos__
++    /* before any thread exists; FFmpeg5$NoMWC to compare without. With
++     * MWC, sysconf(_SC_NPROCESSORS_ONLN) says workers + 1 (4 on a Pi 4),
++     * so the decoders' and encoders' automatic thread counts follow. */
++    if (pthread_mwc_default_np && !getenv("FFmpeg5$NoMWC"))
++        pthread_mwc_default_np(1);
++#endif
++}
++
+ void init_dynload(void)
+ {
+ #if HAVE_SETDLLDIRECTORY && defined(_WIN32)
+--- a/fftools/cmdutils.h
++++ b/fftools/cmdutils.h
+@@ -65,6 +65,14 @@
+ void init_dynload(void);
+ 
+ /**
++ * On RISC OS, run the threads the program makes (decoders', encoders')
++ * on the Raspberry Pi 4's other cores when Multicore's MWC module is
++ * loaded (UnixLib 5.0.3.13-rc9 or later); elsewhere nothing. Call at the
++ * start of main, before any thread exists.
++ */
++void use_worker_cores(void);
++
++/**
+  * Uninitialize the cmdutils option system, in particular
+  * free the *_opts contexts and their contents.
+  */
+--- a/fftools/ffmpeg.c
++++ b/fftools/ffmpeg.c
+@@ -4562,6 +4562,7 @@
+     BenchmarkTimeStamps ti;
+ 
+     init_dynload();
++    use_worker_cores();
+ 
+     register_exit(ffmpeg_cleanup);
+ 
+--- a/fftools/ffplay.c
++++ b/fftools/ffplay.c
+@@ -3926,6 +3926,7 @@
+     VideoState *is;
+ 
+     init_dynload();
++    use_worker_cores();
+ 
+     av_log_set_flags(AV_LOG_SKIP_REPEATED);
+     parse_loglevel(argc, argv, options);
+-- 
+2.43.0
+

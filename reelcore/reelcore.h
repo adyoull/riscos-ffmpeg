@@ -172,6 +172,18 @@ double reelcore_frame_rate(const ReelCore *v);
 double reelcore_duration(const ReelCore *v);
 int reelcore_has_audio(const ReelCore *v);
 
+/* The other cores of a Raspberry Pi 4, through Multicore's MWC module
+   (MultiWorkerCores) and UnixLib 5.0.3.13-rc9 or later: asks UnixLib to
+   run every thread the program then makes (FFmpeg's and dav1d's decoder
+   threads) on the worker cores, and gives software video decoders that
+   many threads. Call it at the start of main, before any thread exists.
+   Returns the cores there are to use: 4 on a Pi 4 with MWC loaded, else 1
+   (without MWC, or with an older UnixLib, nothing changes: every thread
+   stays on the program's own core, and decoders keep one thread). The
+   threads that make SWIs (the reader of a web address) stay on the
+   program's own core. Without this call every decoder has one thread. */
+int reelcore_use_cores(void);
+
 /* A one-line description of the streams, e.g. "h264 1280x720, 30 fps;
    aac 48000 Hz, 2 channels; mov,mp4,m4a,3gp,3g2,mj2". Returns its length
    (as snprintf). */
@@ -257,6 +269,8 @@ typedef struct ReelCoreStats {
        to the decoder (send_packet: the block's input full, it waits) */
     unsigned hb_conv_busy, hb_conv_idle;
     double hb_conv_busy_time, hb_conv_idle_time, rect_time, send_time;
+    int threads;                      /* the video decoder's threads (1: none of its own) */
+    int cores;                        /* cores there are (reelcore_use_cores): more than 1 with MWC */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 

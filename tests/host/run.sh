@@ -420,6 +420,15 @@ arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -o "$O/io_test" "
 echo "== io_test (reelcore_open_io: MSE-style segments through callbacks, arriving, seeking, closing)"
 "$TOP/tests/qemu/aligntrap.sh" "$O/io_test" "$O/io_src.mp4" "$O/io_dash" 2>&1 | grep -v "swscaler\|reelcore: \|mov,mp4\|Consider increasing" || bad=1
 
+# reelcore_use_cores: the Pi 4's worker cores through MWC (UnixLib rc9's
+# calls, this test's own; sysconf wrapped for the processor count)
+$CC -I$S/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE -c "$HERE/cores_test.c" -o "$O/cores_test.o"
+arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=sysconf -o "$O/cores_test" "$O/cores_test.o" \
+  "$O/reelcore.o" "$O/fake_sdl_only.o" "$O/fake_riscos.o" $LIBS 2>/dev/null
+echo "== cores_test (reelcore_use_cores: decoder threads on MWC's worker cores, the same pictures, the reader at home)"
+"$TOP/tests/qemu/aligntrap.sh" "$O/cores_test" "$SAMPLES/vp9_640_360.webm" "$SAMPLES/av1_640_360.mkv" "$SAMPLES/h264_aac_640_360.mp4" 2>&1 |
+  grep -v "swscaler\|reelcore: \|mov,mp4\|libdav1d @" || bad=1
+
 # seeking far in an MKV without an index (no Cues): a few seconds read, not the file
 ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=300 -f lavfi -i sine=d=300:sample_rate=48000 \
   -c:v mpeg2video -g 12 -b:v 800k -c:a ac3 -b:a 96k "$O/mkv_cues.mkv"

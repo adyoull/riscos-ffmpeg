@@ -101,13 +101,19 @@ dep_x264() {
     "$TOP/tools/neon-align-apply.sh" "$TOP/tools/neon-align-x264.allow" common/arm/*.S
     touch .riscos-align
   fi
+  if [ ! -f .riscos-cpus ]; then      # the processor count from sysconf (no sched_getaffinity)
+    patch -s -p1 < "$TOP/patches/x264/x264-riscos-cpus.patch"
+    touch .riscos-cpus
+  fi
   # x264's configure knows "linux", not riscos; host OS only picks the
   # thread library and -lm, so tell it linux and keep its NEON asm (armv7).
-  # No threads: RISC OS has one core, and x264 threads only add switching.
+  # Threads: with Multicore's MWC module x264's threads run on the Pi 4's
+  # worker cores (fftools ask for them, patch 0031), and its automatic
+  # count follows sysconf; on one core it's 1, as without threads.
   # NEON is used because it is compiled in (-mfpu=neon-vfpv3), no detection.
   CC=${CROSS}gcc AR=${CROSS}ar RANLIB=${CROSS}ranlib STRIP=${CROSS}strip \
     ./configure --host=arm-linux-gnueabihf --cross-prefix=${CROSS} --prefix="$STAGE" \
-      --enable-static --disable-cli --disable-thread --disable-opencl --disable-lavf --disable-swscale \
+      --enable-static --disable-cli --disable-opencl --disable-lavf --disable-swscale \
       --disable-ffms --disable-gpac --disable-lsmash --enable-pic=no \
       --extra-cflags="$CPUFLAGS -fstack-clash-protection $EXTRA_TEST_CFLAGS" \
       ${LINUX_ARM_TEST:+--extra-ldflags=-no-pie} >/dev/null

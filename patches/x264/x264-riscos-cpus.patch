@@ -1,0 +1,19 @@
+x264 for RISC OS: the processor count from sysconf.
+
+x264's Linux code counts processors with sched_getaffinity and cpu_set_t,
+which UnixLib hasn't got; without them it takes the sysconf branch:
+_SC_NPROCESSORS_ONLN, 1 on RISC OS, or workers + 1 with Multicore's MWC
+module (UnixLib 5.0.3.13-rc9, a program that asked for the worker cores),
+so X264_THREADS_AUTO follows.
+
+--- a/common/cpu.c
++++ b/common/cpu.c
+@@ -615,7 +615,7 @@
+ #elif SYS_WINDOWS
+     return x264_pthread_num_processors_np();
+ 
+-#elif SYS_LINUX
++#elif SYS_LINUX && defined(CPU_SETSIZE)   /* (RISC OS: UnixLib has no sched_getaffinity; sysconf below) */
+     cpu_set_t p_aff;
+     memset( &p_aff, 0, sizeof(p_aff) );
+     if( sched_getaffinity( 0, sizeof(p_aff), &p_aff ) )
