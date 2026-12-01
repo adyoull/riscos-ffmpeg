@@ -137,6 +137,15 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     conversions the block is polled while they run; with the block's
     latency and a stall, the pictures due early are waited for and none
     is converted on the main thread. Mutation-checked.
+    And the number of converters can be chosen:
+    `reelcore_set_hevc_converters(n)` (1-3, or 0 for none), Reel's and
+    ReelEGL's `$Converters` variable. On the Pi (Multicore, mwc8) 4K
+    10-bit 60p with MWC now converts nothing on the main thread, but
+    the block itself slows (15-58 a second): three converters reading
+    16.6 MB frames while it decodes, where without MWC the conversions
+    mostly fall while it's idle. Fewer converters is the experiment.
+    `vc_test`: 1 asked for, never more than 1 at once; 0, all on the
+    main thread; the same pictures. Mutation-checked.
   - `reelcore_use_cores_decoding()`, for a program that places its own
     threads (Strada, the web browser: its handoff): only the threads
     reelcore's decoding makes go to the worker cores. UnixLib's program

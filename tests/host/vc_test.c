@@ -889,6 +889,28 @@ int main(int argc, char **argv)
                    ever got ahead) */
                 CHECK(p0 > 10, "slow conversions: the block polled %d times while waiting for the workers (want more "
                       "than 10)", p0);
+                /* fewer converters asked for (Reel$Converters): 1 at once
+                   at most; none: all converted on this thread when shown */
+                {
+                    run_t r4, r5;
+                    int c0;
+                    reelcore_set_hevc_converters(1);
+                    only_delay_us = 20000;
+                    only_most = 0;
+                    play(argv[3], 0, &r4);
+                    only_delay_us = 0;
+                    reelcore_set_hevc_converters(0);
+                    c0 = to_i420_calls + to_half_calls;
+                    play(argv[3], 0, &r5);
+                    c0 = to_i420_calls + to_half_calls - c0;
+                    reelcore_set_hevc_converters(-1);
+                    printf("  HEVC block, 1 converter asked for: at most %d at once, %u/%u drawn; none: %u on the workers, "
+                           "%d converted by this thread\n", only_most, r4.drawn, r1.drawn, r5.on_worker, c0);
+                    CHECK(only_most == 1 && r4.drawn == r1.drawn && r4.crc == r1.crc && r5.on_worker == 0 &&
+                          c0 >= (int)r5.drawn && r5.drawn == r1.drawn && r5.crc == r1.crc && !hw_live,
+                          "converters asked for: 1 gave %d at once (%u/%u drawn); 0 gave %u on the workers, %d here, "
+                          "%u/%u drawn", only_most, r4.drawn, r1.drawn, r5.on_worker, c0, r5.drawn, r1.drawn);
+                }
             }
             /* the block's latency (0.06 s) and a stall: pictures fall due
                before the block is done with them. Each is waited for from
@@ -913,7 +935,7 @@ int main(int argc, char **argv)
             }
             cpus = 1;
             reelcore_use_cores();
-            asked_hb -= 11;                      /* (eleven more uses of the block above) */
+            asked_hb -= 13;                      /* (thirteen more uses of the block above) */
             /* the stats panel on: the same pictures again, each pixel
                converted once, every part from one of the block's columns:
                the panel's rectangle into cached memory, blended there and

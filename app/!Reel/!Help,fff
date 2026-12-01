@@ -469,6 +469,10 @@ many threads (e.g. "vp9, 4 threads (MWC: on the worker cores)").
 Without MWC nothing changes. To compare, *Set Reel$NoMWC 1 (ReelEGL$NoMWC
 for !ReelEGL) before starting Reel. Needs UnixLib 5.0.3.13-rc9 or later
 (built in).
+The HEVC block's pictures (4K, 10-bit) are made ready for the screen on
+up to three of the other cores at once. *Set Reel$Converters to 1, 2 or
+3 to use that many, or 0 for none (Reel's own core does it as each is
+shown), before starting Reel.
 
 Log
 ---

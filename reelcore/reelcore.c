@@ -866,7 +866,13 @@ int pthread_mwc_default_np(int on) __attribute__((weak));
 int pthread_attr_setmwc_np(pthread_attr_t *attr, int on) __attribute__((weak));
 
 static int cores = 1;                 /* reelcore_use_cores: cores to decode on */
+static int hevc_converters = -1;      /* reelcore_set_hevc_converters: below 0 the default (a worker core each) */
 static int own_only;                  /* reelcore_use_cores_decoding: only reelcore's threads */
+
+void reelcore_set_hevc_converters(int n)
+{
+    hevc_converters = n < 0 ? -1 : n > 3 ? 3 : n;
+}
 
 int reelcore_use_cores(void)
 {
@@ -2664,7 +2670,7 @@ static void *pre_thread(void *arg)
 
 static int pre_on(const ReelCore *v)
 {
-    return cores > 1 && v->hb && !v->hb_failed && !v->pre_cant;
+    return cores > 1 && hevc_converters != 0 && v->hb && !v->hb_failed && !v->pre_cant;
 }
 
 /* the job converting F (the block's frame), or NULL */
@@ -2748,6 +2754,9 @@ static void pre_collect(ReelCore *v, int wait)
 static int pre_start(ReelCore *v)
 {
     int want = cores - 1 > 3 ? 3 : cores - 1;     /* a converter a worker core */
+    if (hevc_converters > 0 && want > hevc_converters)
+        want = hevc_converters;               /* (fewer asked for: Multicore's mwc8, the block slowed by the
+                                                 converters' memory traffic at 4K 10-bit 60p) */
     if (v->pre_started)
         return 0;
     if (pthread_mutex_init(&v->pre_lock, NULL) || pthread_cond_init(&v->pre_go, NULL) ||

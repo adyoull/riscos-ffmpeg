@@ -190,6 +190,11 @@ int reelcore_use_cores(void);
    that moment, so a thread another of the program's threads makes in
    that moment would go too). Returns the cores, as reelcore_use_cores. */
 int reelcore_use_cores_decoding(void);
+/* With other cores, the HEVC block's pictures are converted ahead on up
+   to 3 converter threads (one a worker core). N 1-3 uses at most that
+   many, 0 none (each converted on the program's own core when shown);
+   below 0, the default. For the decoders opened after it. */
+void reelcore_set_hevc_converters(int n);
 
 /* A one-line description of the streams, e.g. "h264 1280x720, 30 fps;
    aac 48000 Hz, 2 channels; mov,mp4,m4a,3gp,3g2,mj2". Returns its length

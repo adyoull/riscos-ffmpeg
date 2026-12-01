@@ -5140,6 +5140,8 @@ int reel_main(int argc, char **argv)
        before anything makes a thread; APP$NoMWC to compare without */
     if (!getenv(APP "$NoMWC"))
         reelcore_use_cores();
+    if (getenv(APP "$Converters"))      /* (the HEVC block's converters: 0-3) */
+        reelcore_set_hevc_converters(atoi(getenv(APP "$Converters")));
     memset(&S, 0, sizeof(S));
     snprintf(S.play_text, sizeof(S.play_text), "Pause");
     S.speed_i = 2;                      /* normal */
