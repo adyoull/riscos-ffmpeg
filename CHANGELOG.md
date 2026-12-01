@@ -48,6 +48,13 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     with 4 threads each. Mutation-checked. The HEVC block's own
     conversion stays on the main thread: hevcdec drives the block while
     it converts (asked of ReelHWAccel).
+  - `reelcore_use_cores_decoding()`, for a program that places its own
+    threads (Strada, the web browser: its handoff): only the threads
+    reelcore's decoding makes go to the worker cores. UnixLib's program
+    default is on just while reelcore makes them (`avcodec_open2`,
+    swscale's set-up, yadif's graph) and off otherwise. `cores_test`
+    counts each kind's threads with the default on, the reader's with it
+    off, and the default off afterwards. Mutation-checked.
 
 ## 5.1.10-riscos25 and Reel 0.1.32 (2026-11-28): !FFmpeg5, UnixLib 5.0.3.12 (crossdev 1.14), files that stop short, reelcore through callbacks, riscos-mesa 20.3.5-24, devkit 0.2.24
 

@@ -13,6 +13,10 @@
  *   info says so.
  * - A stream read through callbacks: its reader thread is kept on the
  *   program's own core (pthread_attr_setmwc_np (attr, 0)), and plays.
+ * - reelcore_use_cores_decoding (a program that places its own threads):
+ *   the program default is on only while reelcore makes its decoding
+ *   threads (decoders', swscale's, yadif's), off for the reader, and off
+ *   afterwards.
  * - The conversions with 4 cores (swscale's slice threads, yadif's) give
  *   the same pictures as with one: RGB scaled and 1:1 (8 and 10-bit),
  *   4:2:2 to the overlay's 4:2:0 scaled and 1:1, and deinterlaced.
@@ -60,6 +64,20 @@ int __wrap_sws_scale_frame(struct SwsContext *c, AVFrame *dst, const AVFrame *sr
 {
     scale_frame_calls++;
     return __real_sws_scale_frame(c, dst, src);
+}
+
+/* ---- each thread made: with UnixLib's program default on (asked onto the workers) or off ---- */
+static int made_on, made_off, first_on = -1;   /* first_on: the first made since reset (-1 none) */
+int __real_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg);
+int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg)
+{
+    if (first_on < 0)
+        first_on = default_on == 1;
+    if (default_on == 1)
+        made_on++;
+    else
+        made_off++;
+    return __real_pthread_create(t, a, fn, arg);
 }
 
 static long cpus = 1;                 /* what sysconf says (workers + 1 with MWC) */
@@ -343,6 +361,65 @@ int main(int argc, char **argv)
                k->deint ? ", deinterlaced" : "", n, ok ? "the same" : "NOT the same");
         CHECK(ok && n == CONV_PICS, "%s to %dx%d%s: not the same pictures with 4 cores (or too few)", k->file, k->w, k->h,
               k->deint ? " deinterlaced" : "");
+    }
+    /* only reelcore's own threads: the default on just while it makes them.
+       Each kind counted alone: the decoder's at the open, swscale's at the
+       first drawing, yadif's at the first interlaced picture's update. */
+    {
+        int n, dec_on, dec_off, sws_on, sws_off, yad_on, yad_off, reader_on;
+        char path[512];
+        uint8_t *pic = malloc(640 * 360 * 4);
+        ReelCore *v;
+        cpus = 4;
+        n = reelcore_use_cores_decoding();
+        printf("  decoding only: %d cores, the program default %s afterwards\n", n, default_on == 0 ? "off" : "ON");
+        CHECK(n == 4 && default_on == 0, "reelcore_use_cores_decoding: %d cores, the default left %d", n, default_on);
+
+        made_on = made_off = 0;
+        v = reelcore_open(argv[1], REELCORE_NO_AUDIO);                   /* VP9: the decoder's threads */
+        dec_on = made_on, dec_off = made_off;
+        for (int i = 0; v && i < 400 && reelcore_update(v) != REELCORE_NEW_FRAME; i++)
+            fake_time += 0.02;
+        made_on = made_off = 0;
+        if (v && pic)
+            reelcore_draw_pixels(v, pic, 400 * 4, 400, 226, 0, REELCORE_STRETCH);   /* swscale's */
+        sws_on = made_on, sws_off = made_off;
+        if (v)
+            reelcore_close(v);
+
+        snprintf(path, sizeof(path), "%s/mv_mpeg2_il.mpg", argv[4]);
+        v = reelcore_open(path, REELCORE_NO_AUDIO);
+        made_on = made_off = 0;
+        if (v) {
+            reelcore_set_deinterlace(v, REELCORE_DEINT_ON);
+            for (int i = 0; i < 400 && reelcore_update(v) != REELCORE_NEW_FRAME; i++)   /* yadif's */
+                fake_time += 0.02;
+        }
+        yad_on = made_on, yad_off = made_off;
+        if (v)
+            reelcore_close(v);
+
+        made_on = made_off = 0;
+        first_on = -1;
+        {
+            FILE *f = fopen(argv[3], "rb");
+            ReelCoreIO io = { f, io_read, io_seek, NULL, argv[3] };
+            v = f ? reelcore_open_io(&io, NULL, REELCORE_NO_AUDIO) : NULL;
+            reader_on = first_on;         /* the reader, made first (then, on it, the decoder's) */
+            if (v)
+                reelcore_close(v);
+            if (f)
+                fclose(f);
+        }
+        free(pic);
+        printf("  decoding only, threads made with the default on/off: the decoder's %d/%d, swscale's %d/%d, "
+               "yadif's %d/%d; the reader %s; the default %s afterwards\n", dec_on, dec_off, sws_on, sws_off, yad_on,
+               yad_off, reader_on == 1 ? "on" : reader_on == 0 ? "off" : "?", default_on == 0 ? "off" : "ON");
+        CHECK(dec_on >= 3 && dec_off == 0, "decoding only: the decoder's threads made %d on, %d off", dec_on, dec_off);
+        CHECK(sws_on >= 3 && sws_off == 0, "decoding only: swscale's threads made %d on, %d off", sws_on, sws_off);
+        CHECK(yad_on >= 3 && yad_off == 0, "decoding only: yadif's threads made %d on, %d off", yad_on, yad_off);
+        CHECK(reader_on == 0, "decoding only: the reader wasn't made with the default off (%d)", reader_on);
+        CHECK(default_on == 0, "decoding only: the default left on");
     }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return !!fails;

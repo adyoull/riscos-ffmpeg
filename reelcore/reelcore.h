@@ -183,6 +183,13 @@ int reelcore_has_audio(const ReelCore *v);
    threads that make SWIs (the reader of a web address) stay on the
    program's own core. Without this call every decoder has one thread. */
 int reelcore_use_cores(void);
+/* The same for a program that places its own threads (a web browser):
+   only the threads reelcore's decoding makes (the decoders', swscale's,
+   yadif's) are asked onto the worker cores, while reelcore makes them;
+   the program's own aren't (UnixLib's program default is on only for
+   that moment, so a thread another of the program's threads makes in
+   that moment would go too). Returns the cores, as reelcore_use_cores. */
+int reelcore_use_cores_decoding(void);
 
 /* A one-line description of the streams, e.g. "h264 1280x720, 30 fps;
    aac 48000 Hz, 2 channels; mov,mp4,m4a,3gp,3g2,mj2". Returns its length

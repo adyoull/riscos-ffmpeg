@@ -841,6 +841,7 @@ int pthread_mwc_default_np(int on) __attribute__((weak));
 int pthread_attr_setmwc_np(pthread_attr_t *attr, int on) __attribute__((weak));
 
 static int cores = 1;                 /* reelcore_use_cores: cores to decode on */
+static int own_only;                  /* reelcore_use_cores_decoding: only reelcore's threads */
 
 int reelcore_use_cores(void)
 {
@@ -848,7 +849,25 @@ int reelcore_use_cores(void)
     if (!pthread_mwc_default_np || pthread_mwc_default_np(1) != 0)
         return cores = 1;
     n = sysconf(_SC_NPROCESSORS_ONLN);    /* workers + 1 with MWC, else 1 */
+    own_only = 0;
     return cores = n > 1 ? (n > 8 ? 8 : (int)n) : 1;
+}
+
+int reelcore_use_cores_decoding(void)
+{
+    int n = reelcore_use_cores();         /* (the program default on, to count the cores) */
+    if (pthread_mwc_default_np && pthread_mwc_default_np(0) == 0)
+        own_only = n > 1;                 /* then off, but for reelcore's own threads */
+    return n;
+}
+
+/* Around the calls that make reelcore's decoding threads (avcodec_open2,
+   swscale's and yadif's set-up): with reelcore_use_cores_decoding, the
+   program default on for just that long (ON 1), then off (ON 0) */
+static void own_threads(int on)
+{
+    if (own_only)
+        pthread_mwc_default_np(on);
 }
 
 /* Threads for a decoder: one (none of its own) for sound, subtitles and the
@@ -891,8 +910,10 @@ static AVCodecContext *open_with_opts(AVStream *st, const AVCodec *codec, AVDict
     }
     c->pkt_timebase = st->time_base;
     c->thread_count = decoder_threads(codec);   /* 1 unless there are other cores */
+    own_threads(c->thread_count > 1);
     if (avcodec_open2(c, codec, opts) < 0)
         avcodec_free_context(&c);
+    own_threads(0);
     return c;
 }
 
@@ -2673,7 +2694,7 @@ static void deint_close(ReelCore *v)
 
 /* buffer -> yadif (a picture a frame) -> buffersink, for f's size and
    format; times in microseconds. */
-static int deint_open(ReelCore *v, const AVFrame *f, int yadif)
+static int deint_graph(ReelCore *v, const AVFrame *f, int yadif)
 {
     char args[200];
     AVFilterContext *y = NULL, *last;
@@ -2731,6 +2752,17 @@ fail:
     deint_close(v);
     v->deint_failed = 1;
     return -1;
+}
+
+/* deint_graph, its threads (yadif's, with other cores) asked onto the
+   worker cores as reelcore's own (own_threads) */
+static int deint_open(ReelCore *v, const AVFrame *f, int yadif)
+{
+    int r;
+    own_threads(cores > 1);
+    r = deint_graph(v, f, yadif);
+    own_threads(0);
+    return r;
 }
 
 /* Queues what yadif has ready */
@@ -4209,10 +4241,12 @@ static struct SwsContext *sws_get(struct SwsContext *c, int key[8], int sw, int 
               av_opt_set_int(c, "src_format", sf, 0) < 0 || av_opt_set_int(c, "dstw", dw, 0) < 0 ||
               av_opt_set_int(c, "dsth", dh, 0) < 0 || av_opt_set_int(c, "dst_format", df, 0) < 0 ||
               av_opt_set_int(c, "sws_flags", flags, 0) < 0 || av_opt_set_int(c, "threads", cores, 0) < 0 ||
-              sws_init_context(c, NULL, NULL) < 0)) {
+              (own_threads(1), sws_init_context(c, NULL, NULL)) < 0)) {
+        own_threads(0);
         sws_freeContext(c);
         c = NULL;
     }
+    own_threads(0);
     if (c)
         memcpy(key, want, sizeof(want));
     else
