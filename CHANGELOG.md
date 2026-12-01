@@ -146,6 +146,17 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     mostly fall while it's idle. Fewer converters is the experiment.
     `vc_test`: 1 asked for, never more than 1 at once; 0, all on the
     main thread; the same pictures. Mutation-checked.
+    On the Pi (Multicore, mwc9) 1, 2 and 3 converters fell behind alike
+    at 4K 10-bit 60p (11-50 a second in cycles) and 0 held 60, so it
+    isn't memory bandwidth but something on the converters' path. By
+    default there are now none over 1080p above 30 fps (`$Converters`
+    still chooses), and two suspects are dealt with or measured: each
+    converted picture's 3-12 MB came from the heap and went back to it
+    (now a pool, used again), and Reel's log line adds the time spent
+    waiting for the converters, the memory made for them, and the
+    block's frames made and given back and its waits. `vc_test`: no
+    converters over 1080p at 60 fps by default; with them, at most 16
+    buffers made for 60 pictures. Mutation-checked.
   - `reelcore_use_cores_decoding()`, for a program that places its own
     threads (Strada, the web browser: its handoff): only the threads
     reelcore's decoding makes go to the worker cores. UnixLib's program

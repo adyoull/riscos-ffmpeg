@@ -278,6 +278,11 @@ struct ReelCore {
     int pre_cant;                      /* the converters couldn't be started: not tried again */
     unsigned pre_polls;                /* the block polled while waiting for a converter (pre_wait) */
     unsigned pre_block_waits;          /* a due picture waited for from the block, then converted on a worker */
+    AVBufferPool *pre_pool;            /* the converted pictures' memory, used again (pre_out) */
+    int pre_pool_size;                 /* ... its buffers' size */
+    unsigned pre_pool_made;            /* buffers the pool has made (not reused) */
+    int64_t pre_due_us;                /* time this thread spent waiting in pre_due */
+    hevcdec *pre_dec;                  /* the block's decoder, for its stats (until pre_stop) */
 #endif
     int64_t behind_since;              /* slip_check: behind since (av_gettime_relative), 0 if not */
     int64_t slipped_at;                /* ... the last slip (0: none) */
@@ -2113,8 +2118,15 @@ int reelcore_debug(const ReelCore *v, char *buf, int size)
     if (n < size && v->hb)
         n += snprintf(buf + n, size - n, "; HEVC block: %d waiting unconverted, %u converted on workers (%d), "
                       "%u here (%u with the block busy), %u left not done, %u due waited for from the block, %u polls "
-                      "while waiting", hb_waiting(v), v->pre_converted, v->pre_nth, v->hb_conv_busy + v->hb_conv_idle,
-                      v->hb_conv_busy, v->hb_not_done, v->pre_block_waits, v->pre_polls);
+                      "while waiting, %.2f s waiting for them, %u buffers made for them", hb_waiting(v), v->pre_converted,
+                      v->pre_nth, v->hb_conv_busy + v->hb_conv_idle, v->hb_conv_busy, v->hb_not_done, v->pre_block_waits,
+                      v->pre_polls, v->pre_due_us / 1e6, v->pre_pool_made);
+    if (n < size && v->pre_dec) {         /* (the block's own: its frames, made and given back; its waits) */
+        hevcdec_stats hs;
+        hevcdec_get_stats(v->pre_dec, &hs);
+        n += snprintf(buf + n, size - n, "; block frames %u (%u given back), waited for %u times, %u cs",
+                      hs.frames, hs.frames_freed, hs.waits, hs.cs_wait);
+    }
 #endif
     if (n >= size)
         return n;
@@ -2182,6 +2194,7 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
 #ifdef REELCORE_HEVCDEC
     st->hb_worker_converted = v->pre_converted;
     st->hb_polls = v->pre_polls;
+    st->hb_buffers_made = v->pre_pool_made;
 #endif
 #ifdef REELCORE_HEVCDEC
     if (v->cur && hw_frame(v->cur)) {          /* the block's own: conversions that waited, cleans */
@@ -2670,6 +2683,13 @@ static void *pre_thread(void *arg)
 
 static int pre_on(const ReelCore *v)
 {
+    /* By default none over 1080p above 30 fps: on the Pi (Multicore,
+       mwc9) 4K 10-bit 60p with converters fell to 11-50 a second in
+       cycles (1, 2 or 3 alike), and held 60 without; 30 fps and 1080p
+       were fine with them. Reel$Converters overrides it. */
+    if (hevc_converters < 0 && v->vst && v->fps > 31 &&
+        (int64_t)v->vst->codecpar->width * v->vst->codecpar->height > 1920 * 1088)
+        return 0;
     return cores > 1 && hevc_converters != 0 && v->hb && !v->hb_failed && !v->pre_cant;
 }
 
@@ -2750,6 +2770,43 @@ static void pre_collect(ReelCore *v, int wait)
     pthread_mutex_unlock(&v->pre_lock);
 }
 
+/* (the pool's allocator: counted, so the log shows memory is used again) */
+static AVBufferRef *pre_pool_alloc(void *opaque, size_t size)
+{
+    ((ReelCore *)opaque)->pre_pool_made++;
+    return av_buffer_alloc(size);
+}
+
+/* A W x H YUV420P frame for a converted picture, its memory from the pool:
+   a new 3-12 MB block each picture went to and from the heap, every 16 ms
+   at 60 fps, and with it possibly memory given back to RISC OS and claimed
+   again (pages moved, which MWC's own bookkeeping has to follow). Reel
+   mwc9 on the Pi: 4K 10-bit 60p fell from 50 to 11 a second in cycles
+   with any number of converters, and held 60 with none. */
+static AVFrame *pre_out(ReelCore *v, int w, int h)
+{
+    AVFrame *out = av_frame_alloc();
+    int size = av_image_get_buffer_size(AV_PIX_FMT_YUV420P, w, h, 32);
+    if (!out || size <= 0)
+        goto fail;
+    if (!v->pre_pool || v->pre_pool_size != size) {
+        av_buffer_pool_uninit(&v->pre_pool);   /* (its buffers still out go when they're let go) */
+        if (!(v->pre_pool = av_buffer_pool_init2(size, v, pre_pool_alloc, NULL)))
+            goto fail;
+        v->pre_pool_size = size;
+    }
+    out->format = AV_PIX_FMT_YUV420P;
+    out->width = w;
+    out->height = h;
+    if (!(out->buf[0] = av_buffer_pool_get(v->pre_pool)) ||
+        av_image_fill_arrays(out->data, out->linesize, out->buf[0]->data, AV_PIX_FMT_YUV420P, w, h, 32) < 0)
+        goto fail;
+    return out;
+fail:
+    av_frame_free(&out);
+    return NULL;
+}
+
 /* The converters started (the first time): 0, or -1 if none could be */
 static int pre_start(ReelCore *v)
 {
@@ -2817,15 +2874,13 @@ static int pre_submit_one(ReelCore *v, int k)
     frame_window(f, &x, &y, &w, &h);
     /* halved, as the last picture was drawn at half size or less */
     half = v->conv_w > 0 && v->conv_w * 2 <= w && v->conv_h * 2 <= h && !(x & 3) && !(y & 1) && w >= 8 && h >= 4;
-    if (!(out = av_frame_alloc()))
+    if (!(out = pre_out(v, half ? w / 2 : w, half ? h / 2 : h)))
         return -1;
-    out->format = AV_PIX_FMT_YUV420P;
-    out->width = half ? w / 2 : w;
-    out->height = half ? h / 2 : h;
-    if (av_frame_get_buffer(out, 32) < 0 || av_frame_copy_props(out, f) < 0) {
+    if (av_frame_copy_props(out, f) < 0) {
         av_frame_free(&out);
         return -1;
     }
+    v->pre_dec = hevcdec_frame_decoder(hf);
     if (half) {                           /* the video's own size, for reelcore_frame_size */
         av_buffer_unref(&out->opaque_ref);
         if ((out->opaque_ref = av_buffer_allocz(sizeof(int) * 2)) != NULL) {
@@ -2870,11 +2925,20 @@ static void pre_submit(ReelCore *v)
    a converter, rather than converted here with the block busy, which
    waited for it all the same. Only a frame that can't be given (failed,
    no memory) is left to this thread. */
+static void pre_due_once(ReelCore *v);
 static void pre_due(ReelCore *v)
 {
-    int waited = 0;
+    int64_t t;
     if (!pre_on(v))
         return;
+    t = av_gettime_relative();
+    pre_due_once(v);
+    v->pre_due_us += av_gettime_relative() - t;
+}
+
+static void pre_due_once(ReelCore *v)
+{
+    int waited = 0;
     for (int tries = 0; tries < 2 * PRE_JOBS; tries++) {
         int r;
         pre_collect(v, 1);                /* (being converted: waited for) */
@@ -2911,6 +2975,7 @@ static void pre_due(ReelCore *v)
    flushed or closed (nothing of the block's may be in use then) */
 static void pre_stop(ReelCore *v)
 {
+    v->pre_dec = NULL;                    /* (the decoder may go now) */
     if (!v->pre_started)
         return;
     pthread_mutex_lock(&v->pre_lock);
@@ -2940,6 +3005,7 @@ static void pre_close(ReelCore *v)
     pthread_cond_destroy(&v->pre_go);
     pthread_cond_destroy(&v->pre_done);
     v->pre_started = 0;
+    av_buffer_pool_uninit(&v->pre_pool);
 }
 #else
 static int pre_on(const ReelCore *v) { (void)v; return 0; }

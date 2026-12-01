@@ -193,7 +193,7 @@ int reelcore_use_cores_decoding(void);
 /* With other cores, the HEVC block's pictures are converted ahead on up
    to 3 converter threads (one a worker core). N 1-3 uses at most that
    many, 0 none (each converted on the program's own core when shown);
-   below 0, the default. For the decoders opened after it. */
+   below 0, the default: 3, but none over 1080p above 30 fps. */
 void reelcore_set_hevc_converters(int n);
 
 /* A one-line description of the streams, e.g. "h264 1280x720, 30 fps;
@@ -288,6 +288,7 @@ typedef struct ReelCoreStats {
     unsigned hb_worker_converted;     /* the HEVC block's pictures converted on a worker core (MWC) */
     int hb_frames_waiting;            /* of pictures_waiting, the HEVC block's frames not converted yet */
     unsigned hb_polls;                /* the block looked at while waiting for a worker's conversion (kept going) */
+    unsigned hb_buffers_made;         /* memory made for the pictures converted on workers (the rest used again) */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 

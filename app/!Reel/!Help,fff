@@ -472,7 +472,8 @@ for !ReelEGL) before starting Reel. Needs UnixLib 5.0.3.13-rc9 or later
 The HEVC block's pictures (4K, 10-bit) are made ready for the screen on
 up to three of the other cores at once. *Set Reel$Converters to 1, 2 or
 3 to use that many, or 0 for none (Reel's own core does it as each is
-shown), before starting Reel.
+shown), before starting Reel. By default there are none for video over
+1080p above 30 frames a second (4K at 60 played better without them).
 
 Log
 ---
