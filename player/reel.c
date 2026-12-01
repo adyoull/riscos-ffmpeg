@@ -3034,10 +3034,11 @@ static void info_stats(void)
                      "scales it and makes it RGB", (st.convert_time - info_prev.convert_time) * 1000 / conv,
                      st.convert_w, st.convert_h);
         else
-            snprintf(r[6].value, sizeof(r[6].value), "%.1f ms a picture, to %dx%d (%sswscale)",
+            snprintf(r[6].value, sizeof(r[6].value), "%.1f ms a picture, to %dx%d (%sswscale%s)",
                      (st.convert_time - info_prev.convert_time) * 1000 / conv, st.convert_w, st.convert_h,
                      st.halvings == 1 ? "halved, then " : st.halvings == 2 ? "halved twice, then " :
-                     st.halvings > 2 ? "halved 3 times, then " : "");
+                     st.halvings > 2 ? "halved 3 times, then " : "",
+                     st.convert_threads > 1 ? ", threads on the worker cores" : "");
     }
     {
         unsigned dn = st.deinterlaced - info_prev.deinterlaced;
@@ -3047,8 +3048,9 @@ static void info_stats(void)
         else if (st.deinterlace == REELCORE_DEINT_AUTO && !st.interlaced)
             snprintf(r[7].value, sizeof(r[7].value), "Auto: not needed (no interlaced pictures)");
         else
-            snprintf(r[7].value, sizeof(r[7].value), "%s: yadif, %.1f ms a picture; %u of %u pictures interlaced",
-                     st.deinterlace == REELCORE_DEINT_ON ? "On" : "Auto", dn ? dtm * 1000 / dn : 0.0,
+            snprintf(r[7].value, sizeof(r[7].value), "%s: yadif%s, %.1f ms a picture; %u of %u pictures interlaced",
+                     st.deinterlace == REELCORE_DEINT_ON ? "On" : "Auto",
+                     st.deinterlace_threads > 1 ? " (threads on the worker cores)" : "", dn ? dtm * 1000 / dn : 0.0,
                      st.interlaced, st.decoded);
     }
     if (draws && ov.shown)

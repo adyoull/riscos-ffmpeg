@@ -271,6 +271,8 @@ typedef struct ReelCoreStats {
     double hb_conv_busy_time, hb_conv_idle_time, rect_time, send_time;
     int threads;                      /* the video decoder's threads (1: none of its own) */
     int cores;                        /* cores there are (reelcore_use_cores): more than 1 with MWC */
+    int convert_threads;              /* swscale's threads for the last conversion (0 none yet) */
+    int deinterlace_threads;          /* the deinterlacer's (0 not deinterlacing) */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 

@@ -31,6 +31,23 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     VP9 4 threads and dav1d 3, the pictures identical to one thread's,
     before and after a seek; Media info says so; the reader kept home.
     Mutation-checked.
+  - Converting and deinterlacing on the worker cores too, for the
+    hardware decoders' pictures as well as the ARM's (the owner: the
+    hardware paths stutter at times). swscale gets a thread a core and
+    converts each picture in that many bands at once (its slice threads,
+    through `sws_scale_frame` on the caller's own memory; `sws_scale`
+    uses one): the picture drawn without the overlay (RDPServer, with
+    Hardware acceleration off) and other formats into the overlay's
+    4:2:0. yadif does the same with each picture (1080i from the
+    VideoCore is deinterlaced on the ARM). With one core both are as
+    before. `ReelCoreStats.convert_threads` and `.deinterlace_threads`;
+    the stats' Converting and Deinterlacing rows say "threads on the
+    worker cores". `cores_test`: 6 conversions (RGB 1:1 and scaled, 8
+    and 10-bit; 4:2:2 to 4:2:0 1:1 and halved; deinterlaced) give the
+    same pictures with 4 cores as with one, through `sws_scale_frame`,
+    with 4 threads each. Mutation-checked. The HEVC block's own
+    conversion stays on the main thread: hevcdec drives the block while
+    it converts (asked of ReelHWAccel).
 
 ## 5.1.10-riscos25 and Reel 0.1.32 (2026-11-28): !FFmpeg5, UnixLib 5.0.3.12 (crossdev 1.14), files that stop short, reelcore through callbacks, riscos-mesa 20.3.5-24, devkit 0.2.24
 

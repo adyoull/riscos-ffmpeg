@@ -423,10 +423,10 @@ echo "== io_test (reelcore_open_io: MSE-style segments through callbacks, arrivi
 # reelcore_use_cores: the Pi 4's worker cores through MWC (UnixLib rc9's
 # calls, this test's own; sysconf wrapped for the processor count)
 $CC -I$S/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE -c "$HERE/cores_test.c" -o "$O/cores_test.o"
-arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=sysconf -o "$O/cores_test" "$O/cores_test.o" \
+arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=sysconf -Wl,--wrap=sws_scale -Wl,--wrap=sws_scale_frame -o "$O/cores_test" "$O/cores_test.o" \
   "$O/reelcore.o" "$O/fake_sdl_only.o" "$O/fake_riscos.o" $LIBS 2>/dev/null
 echo "== cores_test (reelcore_use_cores: decoder threads on MWC's worker cores, the same pictures, the reader at home)"
-"$TOP/tests/qemu/aligntrap.sh" "$O/cores_test" "$SAMPLES/vp9_640_360.webm" "$SAMPLES/av1_640_360.mkv" "$SAMPLES/h264_aac_640_360.mp4" 2>&1 |
+"$TOP/tests/qemu/aligntrap.sh" "$O/cores_test" "$SAMPLES/vp9_640_360.webm" "$SAMPLES/av1_640_360.mkv" "$SAMPLES/h264_aac_640_360.mp4" "$SAMPLES" 2>&1 |
   grep -v "swscaler\|reelcore: \|mov,mp4\|libdav1d @" || bad=1
 
 # seeking far in an MKV without an index (no Cues): a few seconds read, not the file

@@ -4,7 +4,7 @@
  * pthread_attr_setmwc_np, which reelcore reaches through weak references;
  * here this program's own, with sysconf wrapped for the processor count).
  *
- *   cores_test VP9.webm AV1.mkv H264.mp4
+ *   cores_test VP9.webm AV1.mkv H264.mp4 SAMPLES
  *
  * - Without reelcore_use_cores, and when it finds one core or the program
  *   can't be opted in, every decoder has one thread, as before.
@@ -13,6 +13,9 @@
  *   info says so.
  * - A stream read through callbacks: its reader thread is kept on the
  *   program's own core (pthread_attr_setmwc_np (attr, 0)), and plays.
+ * - The conversions with 4 cores (swscale's slice threads, yadif's) give
+ *   the same pictures as with one: RGB scaled and 1:1 (8 and 10-bit),
+ *   4:2:2 to the overlay's 4:2:0 scaled and 1:1, and deinterlaced.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +44,24 @@ int pthread_attr_setmwc_np(pthread_attr_t *attr, int on)
         home_threads++;
     return 0;
 }
+/* ---- which way swscale was asked (sws_scale: one thread; sws_scale_frame: its slice threads) ---- */
+#include <libswscale/swscale.h>
+static int scale_calls, scale_frame_calls;
+int __real_sws_scale(struct SwsContext *c, const uint8_t *const src[], const int ss[], int y, int h,
+                     uint8_t *const dst[], const int ds[]);
+int __wrap_sws_scale(struct SwsContext *c, const uint8_t *const src[], const int ss[], int y, int h,
+                     uint8_t *const dst[], const int ds[])
+{
+    scale_calls++;
+    return __real_sws_scale(c, src, ss, y, h, dst, ds);
+}
+int __real_sws_scale_frame(struct SwsContext *c, AVFrame *dst, const AVFrame *src);
+int __wrap_sws_scale_frame(struct SwsContext *c, AVFrame *dst, const AVFrame *src)
+{
+    scale_frame_calls++;
+    return __real_sws_scale_frame(c, dst, src);
+}
+
 static long cpus = 1;                 /* what sysconf says (workers + 1 with MWC) */
 long __real_sysconf(int name);
 long __wrap_sysconf(int name)
@@ -103,6 +124,82 @@ static int play(const char *path, char md5[PICS + 1][33], char *info, int infosi
     return st.threads;
 }
 
+/* ---- conversions: the same pictures with one thread and with several ---- */
+#define CONV_PICS 6
+typedef struct {
+    const char *file;                     /* in SAMPLES */
+    int w, h;                             /* drawn this size */
+    int yuv;                              /* reelcore_draw_yuv420 (the overlay), else RGB */
+    int deint;                            /* REELCORE_DEINT_ON */
+} Conversion;
+static const Conversion conversions[] = {
+    { "vp9_640_360.webm",       640, 360, 0, 0 },   /* RGB 1:1 */
+    { "h264_10bit_640_360.mkv", 640, 360, 0, 0 },   /* 10-bit, narrowed, RGB 1:1 */
+    { "h264_10bit_640_360.mkv", 400, 226, 0, 0 },   /* and scaled */
+    { "h264_422_640_360.mkv",   640, 360, 1, 0 },   /* 4:2:2 to 4:2:0, 1:1 */
+    { "h264_422_640_360.mkv",   320, 180, 1, 0 },   /* and halved */
+    { "mv_mpeg2_il.mpg",        352, 288, 0, 1 },   /* interlaced: yadif */
+};
+#define N_CONV ((int)(sizeof(conversions) / sizeof(conversions[0])))
+
+/* MD5s of the first CONV_PICS pictures of each conversion; the threads
+   the last conversion and deinterlacing had, the most of each seen */
+static void convert_all(const char *dir, char md5[N_CONV][CONV_PICS][33], int *conv_threads, int *deint_threads)
+{
+    *conv_threads = *deint_threads = 0;
+    for (int c = 0; c < N_CONV; c++) {
+        const Conversion *k = &conversions[c];
+        char path[512];
+        size_t size = (size_t)k->w * k->h * 4;
+        uint8_t *pic = malloc(size);
+        ReelCore *v;
+        int n = 0;
+        snprintf(path, sizeof(path), "%s/%s", dir, k->file);
+        for (int i = 0; i < CONV_PICS; i++)
+            md5[c][i][0] = 0;
+        v = reelcore_open(path, REELCORE_NO_AUDIO);
+        CHECK(v && pic, "can't open %s", path);
+        if (!v || !pic) {
+            free(pic);
+            continue;
+        }
+        if (k->deint)
+            reelcore_set_deinterlace(v, REELCORE_DEINT_ON);
+        for (int i = 0; i < 4000 && n < CONV_PICS; i++) {
+            int r = reelcore_update(v);
+            fake_time += 0.02;
+            if (r == REELCORE_END)
+                break;
+            if (r != REELCORE_NEW_FRAME)
+                continue;
+            memset(pic, 0, size);
+            if (k->yuv) {
+                uint8_t *planes[3] = { pic, pic + k->w * k->h, pic + k->w * k->h * 5 / 4 };
+                int pitch[3] = { k->w, k->w / 2, k->w / 2 };
+                reelcore_draw_yuv420(v, planes, pitch, k->w, k->h, NULL);
+            } else
+                reelcore_draw_pixels(v, pic, k->w * 4, k->w, k->h, 0, REELCORE_STRETCH);
+            {
+                uint8_t sum[16];
+                av_md5_sum(sum, pic, (int)size);
+                for (int j = 0; j < 16; j++)
+                    sprintf(md5[c][n] + 2 * j, "%02x", sum[j]);
+            }
+            n++;
+        }
+        {
+            ReelCoreStats st;
+            reelcore_stats(v, &st);
+            if (st.convert_threads > *conv_threads)
+                *conv_threads = st.convert_threads;
+            if (st.deinterlace_threads > *deint_threads)
+                *deint_threads = st.deinterlace_threads;
+        }
+        reelcore_close(v);
+        free(pic);
+    }
+}
+
 static int same(char a[PICS + 1][33], char b[PICS + 1][33])
 {
     for (int i = 0; i <= PICS; i++)
@@ -135,8 +232,9 @@ int main(int argc, char **argv)
     static char md5_1[PICS + 1][33], md5_4[PICS + 1][33], md5_av1_1[PICS + 1][33], md5_av1[PICS + 1][33];
     static char info[8192];
     int t;
-    if (argc != 4) {
-        fprintf(stderr, "usage: cores_test VP9.webm AV1.mkv H264.mp4\n");
+    static char conv1[N_CONV][CONV_PICS][33], conv4[N_CONV][CONV_PICS][33];
+    if (argc != 5) {
+        fprintf(stderr, "usage: cores_test VP9.webm AV1.mkv H264.mp4 SAMPLES\n");
         return 2;
     }
 
@@ -210,6 +308,41 @@ int main(int argc, char **argv)
         CHECK(home_threads >= 1, "the reader thread wasn't kept on the program's own core");
         if (f)
             fclose(f);
+    }
+    /* the conversions, with one core and with 4 */
+    {
+        int ct1, dt1, ct4, dt4, sc1, sf1, sc4, sf4;
+        cpus = 1;
+        reelcore_use_cores();
+        scale_calls = scale_frame_calls = 0;
+        convert_all(argv[4], conv1, &ct1, &dt1);
+        sc1 = scale_calls;
+        sf1 = scale_frame_calls;
+        cpus = 4;
+        reelcore_use_cores();
+        scale_calls = scale_frame_calls = 0;
+        convert_all(argv[4], conv4, &ct4, &dt4);
+        sc4 = scale_calls;
+        sf4 = scale_frame_calls;
+        printf("  conversions with one core: swscale %d thread%s (%d sws_scale, %d sws_scale_frame), yadif %d; "
+               "with 4: %d (%d, %d), yadif %d\n", ct1, ct1 == 1 ? "" : "s", sc1, sf1, dt1, ct4, sc4, sf4, dt4);
+        CHECK(ct1 == 1 && dt1 == 1 && sf1 == 0 && sc1 > 0, "with one core the conversions weren't as before");
+        CHECK(ct4 == 4 && dt4 == 4, "with 4 cores swscale had %d threads and yadif %d, not 4", ct4, dt4);
+        CHECK(sc4 == 0 && sf4 > 0, "with 4 cores swscale was asked %d times one-threaded (sws_scale), %d threaded", sc4, sf4);
+    }
+    for (int c = 0; c < N_CONV; c++) {
+        const Conversion *k = &conversions[c];
+        int ok = conv1[c][0][0] != 0, n = 0;
+        for (int i = 0; i < CONV_PICS; i++) {
+            if (conv1[c][i][0])
+                n++;
+            if (strcmp(conv1[c][i], conv4[c][i]))
+                ok = 0;
+        }
+        printf("  %s to %s %dx%d%s: %d pictures, %s with 4 cores\n", k->file, k->yuv ? "4:2:0" : "RGB", k->w, k->h,
+               k->deint ? ", deinterlaced" : "", n, ok ? "the same" : "NOT the same");
+        CHECK(ok && n == CONV_PICS, "%s to %dx%d%s: not the same pictures with 4 cores (or too few)", k->file, k->w, k->h,
+              k->deint ? " deinterlaced" : "");
     }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return !!fails;

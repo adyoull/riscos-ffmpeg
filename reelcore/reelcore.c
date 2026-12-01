@@ -311,8 +311,10 @@ struct ReelCore {
 
     /* conversion */
     struct SwsContext *sws;
+    int sws_key[8];                     /* what sws was made for (sws_get) */
     int cs_key[8];
     struct SwsContext *sws_yuv;         /* reelcore_draw_yuv420: other formats to 4:2:0 */
+    int sws_yuv_key[8];
     uint8_t *half[REELCORE_HALVINGS];  /* big reductions: the picture halved, once per level */
     size_t half_size[REELCORE_HALVINGS];
     int halvings;                      /* how many the last conversion did (reelcore_stats) */
@@ -2083,6 +2085,11 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->send_time = v->t_send / 1e6;
     st->threads = v->vdec ? v->vdec->thread_count : 0;
     st->cores = cores;
+    if (v->sws) {
+        int64_t n = 0;
+        st->convert_threads = av_opt_get_int(v->sws, "threads", 0, &n) >= 0 ? (int)n : 1;   /* (as swscale set them up) */
+    }
+    st->deinterlace_threads = v->dgraph ? v->dgraph->nb_threads : 0;
 #ifdef REELCORE_HEVCDEC
     if (v->cur && hw_frame(v->cur)) {          /* the block's own: conversions that waited, cleans */
         hevcdec_stats hs;
@@ -2674,7 +2681,10 @@ static int deint_open(ReelCore *v, const AVFrame *f, int yadif)
     deint_close(v);
     if (!(v->dgraph = avfilter_graph_alloc()) || !(v->dframe = av_frame_alloc()))
         goto fail;
-    v->dgraph->nb_threads = 1;            /* no threads of its own (a Wimp task) */
+    /* one thread (a Wimp task on one core), or with other cores one a core:
+       yadif then does a picture in that many bands at once (1080i decoded
+       by the VideoCore is deinterlaced here, on the ARM) */
+    v->dgraph->nb_threads = cores;
     snprintf(args, sizeof(args), "video_size=%dx%d:pix_fmt=%d:time_base=1/1000000:pixel_aspect=%d/%d",
              f->width, f->height, f->format, sar.num, sar.den);
     if (avfilter_graph_create_filter(&v->din, avfilter_get_by_name("buffer"), "in", args, NULL, v->dgraph) < 0)
@@ -4180,6 +4190,81 @@ static int halve(ReelCore *v, const AVPixFmtDescriptor *d, const uint8_t *src[4]
     return n;
 }
 
+/* swscale on the worker cores. With other cores (reelcore_use_cores) a
+   context has a thread a core, and a picture is converted in that many
+   bands at once (swscale's own slice threads, through sws_scale_frame:
+   sws_scale uses one); else it's as sws_getCachedContext and sws_scale
+   made it. KEY keeps what *C was made for. */
+static struct SwsContext *sws_get(struct SwsContext *c, int key[8], int sw, int sh, enum AVPixelFormat sf, int dw,
+                                  int dh, enum AVPixelFormat df, int flags)
+{
+    const int want[8] = { sw, sh, sf, dw, dh, df, flags, cores };
+    if (c && !memcmp(key, want, sizeof(want)))
+        return c;
+    sws_freeContext(c);
+    if (cores <= 1)
+        c = sws_getContext(sw, sh, sf, dw, dh, df, flags, NULL, NULL, NULL);
+    else if ((c = sws_alloc_context()) != NULL &&
+             (av_opt_set_int(c, "srcw", sw, 0) < 0 || av_opt_set_int(c, "srch", sh, 0) < 0 ||
+              av_opt_set_int(c, "src_format", sf, 0) < 0 || av_opt_set_int(c, "dstw", dw, 0) < 0 ||
+              av_opt_set_int(c, "dsth", dh, 0) < 0 || av_opt_set_int(c, "dst_format", df, 0) < 0 ||
+              av_opt_set_int(c, "sws_flags", flags, 0) < 0 || av_opt_set_int(c, "threads", cores, 0) < 0 ||
+              sws_init_context(c, NULL, NULL) < 0)) {
+        sws_freeContext(c);
+        c = NULL;
+    }
+    if (c)
+        memcpy(key, want, sizeof(want));
+    else
+        memset(key, 0, sizeof(want));
+    return c;
+}
+
+static void buffer_kept(void *opaque, uint8_t *data)
+{
+    (void)opaque;
+    (void)data;                            /* (not ours to free) */
+}
+
+/* SRC (sw x sh, sf) into DST (dw x dh, df) with C (sws_get): >= 0, or < 0 */
+static int sws_run(struct SwsContext *c, const uint8_t *const src[4], const int sp[4], int sw, int sh,
+                   enum AVPixelFormat sf, uint8_t *const dst[4], const int dp[4], int dw, int dh,
+                   enum AVPixelFormat df)
+{
+    static uint8_t none;
+    AVFrame in = { 0 }, out = { 0 };
+    int ret;
+    if (cores <= 1)
+        return sws_scale(c, src, sp, 0, sh, dst, dp);
+    /* the frames wrap the caller's memory: a buffer each that frees
+       nothing, so swscale uses it as it is rather than copy or allocate */
+    in.buf[0] = av_buffer_create(&none, 1, buffer_kept, NULL, 0);
+    out.buf[0] = av_buffer_create(&none, 1, buffer_kept, NULL, 0);
+    if (!in.buf[0] || !out.buf[0]) {
+        av_buffer_unref(&in.buf[0]);
+        av_buffer_unref(&out.buf[0]);
+        return AVERROR(ENOMEM);
+    }
+    for (int i = 0; i < 4; i++) {
+        in.data[i] = (uint8_t *)src[i];
+        in.linesize[i] = sp[i];
+        out.data[i] = dst[i];
+        out.linesize[i] = dp[i];
+    }
+    in.extended_data = in.data;
+    out.extended_data = out.data;
+    in.width = sw;
+    in.height = sh;
+    in.format = sf;
+    out.width = dw;
+    out.height = dh;
+    out.format = df;
+    ret = sws_scale_frame(c, &out, &in);
+    av_buffer_unref(&in.buf[0]);
+    av_buffer_unref(&out.buf[0]);
+    return ret;
+}
+
 /* Converts the part cw x ch at cx, cy of the current frame into w x h
    pixels at dst (fmt), with the frame's colour space and range. */
 static int convert(ReelCore *v, uint8_t *dst, int pitch, int w, int h, enum AVPixelFormat fmt,
@@ -4224,11 +4309,15 @@ static int convert(ReelCore *v, uint8_t *dst, int pitch, int w, int h, enum AVPi
     v->halvings = can_halve(desc) ? halve(v, desc, src, sp, &cw, &ch, w, h) : 0;
     key[0] = cs; key[1] = full; key[2] = cw; key[3] = ch; key[4] = f->format;
     key[5] = w; key[6] = h; key[7] = fmt;
-    v->sws = sws_getCachedContext(v->sws, cw, ch, f->format, w, h, fmt,
-                                  (w == cw && h == ch) ? SWS_POINT : SWS_FAST_BILINEAR,
-                                  NULL, NULL, NULL);
-    if (!v->sws)
-        return AVERROR(ENOMEM);
+    {
+        struct SwsContext *was = v->sws;
+        v->sws = sws_get(v->sws, v->sws_key, cw, ch, f->format, w, h, fmt,
+                         (w == cw && h == ch) ? SWS_POINT : SWS_FAST_BILINEAR);
+        if (!v->sws)
+            return AVERROR(ENOMEM);
+        if (v->sws != was)
+            memset(v->cs_key, 0, sizeof(v->cs_key));   /* (a new context: its colours set again) */
+    }
     if (memcmp(key, v->cs_key, sizeof(key))) {
         int *inv, *tab, sr, dr, b, c, s;
         if (sws_getColorspaceDetails(v->sws, &inv, &sr, &tab, &dr, &b, &c, &s) >= 0)
@@ -4237,7 +4326,7 @@ static int convert(ReelCore *v, uint8_t *dst, int pitch, int w, int h, enum AVPi
     }
     /* (swscale's arm NEON converters used to return 0 lines; only < 0 is an error) */
     {
-        int ret = sws_scale(v->sws, src, sp, 0, ch, d, ds);
+        int ret = sws_run(v->sws, src, sp, cw, ch, f->format, d, ds, w, h, fmt);
         v->t_convert += av_gettime_relative() - t0;
         v->conv_w = w;
         v->conv_h = h;
@@ -6535,9 +6624,9 @@ int reelcore_draw_yuv420(ReelCore *v, uint8_t *const planes[3], const int pitch[
                                 f->format == AV_PIX_FMT_YUVJ444P ? AV_PIX_FMT_YUV444P :
                                 f->format == AV_PIX_FMT_YUVJ440P ? AV_PIX_FMT_YUV440P :
                                 f->format == AV_PIX_FMT_YUVJ411P ? AV_PIX_FMT_YUV411P : f->format;
-        v->sws_yuv = sws_getCachedContext(v->sws_yuv, f->width, f->height, sf, w, h, AV_PIX_FMT_YUV420P,
-                                          how, NULL, NULL, NULL);
-        if (!v->sws_yuv || sws_scale(v->sws_yuv, src, f->linesize, 0, f->height, d, dp) < 0)
+        v->sws_yuv = sws_get(v->sws_yuv, v->sws_yuv_key, f->width, f->height, sf, w, h, AV_PIX_FMT_YUV420P, how);
+        if (!v->sws_yuv ||
+            sws_run(v->sws_yuv, src, f->linesize, f->width, f->height, sf, d, dp, w, h, AV_PIX_FMT_YUV420P) < 0)
             return AVERROR_EXTERNAL;
         for (int i = 0; i < nl; i++)              /* (reads the rows back: slower, but rare) */
             for (int p = 0; p < 3; p++)
