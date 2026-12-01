@@ -3029,6 +3029,7 @@ static void info_stats(void)
              st.auto_fast_spells ? "; deblocking was off for a while" : "");
     if (dec || shown) {
         unsigned conv = shown ? shown : dec;
+        unsigned on_worker = st.hb_worker_converted - info_prev.hb_worker_converted;
         if (ov.shown)
             snprintf(r[6].value, sizeof(r[6].value), "%.1f ms a picture: copied as YV12 %dx%d; the display "
                      "scales it and makes it RGB", (st.convert_time - info_prev.convert_time) * 1000 / conv,
@@ -3039,6 +3040,9 @@ static void info_stats(void)
                      st.halvings == 1 ? "halved, then " : st.halvings == 2 ? "halved twice, then " :
                      st.halvings > 2 ? "halved 3 times, then " : "",
                      st.convert_threads > 1 ? ", threads on the worker cores" : "");
+        if (on_worker)                    /* (the HEVC block's, converted ahead on a worker core) */
+            snprintf(r[6].value + strlen(r[6].value), sizeof(r[6].value) - strlen(r[6].value),
+                     "; %u from the HEVC block converted on a worker core", on_worker);
     }
     {
         unsigned dn = st.deinterlaced - info_prev.deinterlaced;

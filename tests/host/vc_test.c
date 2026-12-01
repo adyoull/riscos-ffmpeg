@@ -58,7 +58,7 @@ static int conv_x_off;                  /* conversions not starting on one of th
    with data[3] a hevcdec_frame, converted by the caller when shown. Here
    that frame holds FFmpeg's own decoded picture, and the conversions copy
    from it (1:1) or take its 2x2 rounded means (halved). */
-struct hevcdec_frame { AVFrame *soft; double ready_at; };
+struct hevcdec_frame { AVFrame *soft; double ready_at; int prepared, converting; };
 /* the block's latency (devkit 0.2.10): a picture handed out is decoded this
    long after (fake time); converting it sooner waits until then */
 static double hb_latency;
@@ -82,10 +82,13 @@ void hevcdec_get_stats(const hevcdec *d, hevcdec_stats *s)
     s->convert_waits = conv_waited;
 }
 
+static int freed_converting;               /* a frame given back while a worker converted it */
 static void hf_free(void *opaque, uint8_t *data)
 {
     struct hevcdec_frame *h = opaque;
     (void)data;
+    if (h->converting)
+        freed_converting++;
     av_frame_free(&h->soft);
     av_free(h);
     hw_live--;
@@ -159,6 +162,61 @@ int hevcdec_frame_to_i420_half(hevcdec *d, const hevcdec_frame *f, uint8_t *cons
         }
     }
     return HEVCDEC_OK;
+}
+/* devkit 0.2.26: prepared on the decoder's thread, then converted on any
+   thread (the _only calls). Counted: which thread converted (not this
+   main one: a worker), conversions of frames not prepared, and frames
+   given back while converted. */
+#include <pthread.h>
+static pthread_t main_thread;
+static int prepare_calls, only_calls, only_half_calls, only_on_main, only_unprepared;
+int hevcdec_frame_prepare(hevcdec *d, const hevcdec_frame *f)
+{
+    (void)d;
+    prepare_calls++;
+    if (fake_time < f->ready_at)
+        return 0;                            /* the block still at it */
+    ((struct hevcdec_frame *)f)->prepared = 1;
+    return 1;
+}
+static int only_conv(const hevcdec_frame *cf, uint8_t *const planes[3], const int strides[3], int x, int y, int w,
+                     int h, int half)
+{
+    struct hevcdec_frame *f = (struct hevcdec_frame *)cf;
+    const AVFrame *s = f->soft;
+    if (!f->prepared)
+        return only_unprepared++, HEVCDEC_ERROR;
+    if (pthread_equal(pthread_self(), main_thread))
+        only_on_main++;
+    f->converting = 1;
+    for (int p = 0; p < 3; p++) {
+        int pw = p ? (w + 1) / 2 : w, ph = p ? (h + 1) / 2 : h, px = p ? x / 2 : x, py = p ? y / 2 : y;
+        for (int r = 0; r < ph; r++) {
+            if (!half) {
+                memcpy(planes[p] + (size_t)r * strides[p], s->data[p] + (size_t)(py + r) * s->linesize[p] + px, pw);
+                continue;
+            }
+            const uint8_t *a = s->data[p] + (size_t)(py + 2 * r) * s->linesize[p] + px, *b = a + s->linesize[p];
+            for (int c = 0; c < pw; c++)
+                planes[p][(size_t)r * strides[p] + c] = (a[2 * c] + a[2 * c + 1] + b[2 * c] + b[2 * c + 1] + 2) >> 2;
+        }
+    }
+    f->converting = 0;
+    return HEVCDEC_OK;
+}
+int hevcdec_frame_to_i420_only(const hevcdec_frame *f, uint8_t *const planes[3], const int strides[3], int x, int y,
+                               int w, int h)
+{
+    __atomic_add_fetch(&only_calls, 1, __ATOMIC_SEQ_CST);
+    return only_conv(f, planes, strides, x, y, w, h, 0);
+}
+int hevcdec_frame_to_i420_half_only(const hevcdec_frame *f, uint8_t *const planes[3], const int strides[3], int x,
+                                    int y, int w, int h)
+{
+    __atomic_add_fetch(&only_half_calls, 1, __ATOMIC_SEQ_CST);
+    if ((x & 3) || (y & 1) || x + 2 * w > f->soft->width || y + 2 * h > f->soft->height)
+        return HEVCDEC_UNSUPPORTED;
+    return only_conv(f, planes, strides, x, y, w, h, 1);
 }
 #endif
 static AVCodecContext *vc_ctx;
@@ -357,7 +415,7 @@ static void log_line(int level, const char *line)
     }
 }
 
-typedef struct { int end, decoder, decoder_early, jumps, back; unsigned decoded, shown, late, skip_spells, crc, drawn, slips, conv_busy, conv_idle; int max_skip, max_q; double pos, last, lag_late, rect_time; char info[4096]; char dbg[600]; } run_t;
+typedef struct { int end, decoder, decoder_early, jumps, back; unsigned decoded, shown, late, skip_spells, crc, drawn, slips, conv_busy, conv_idle, on_worker; int max_skip, max_q; double pos, last, lag_late, rect_time; char info[4096]; char dbg[600]; } run_t;
 
 /* each picture shown, drawn (1: 1:1 YUV, as into an overlay; 2: halved, as
    4K into an HD overlay; 3: 32bpp, as into a sprite), its bytes summed */
@@ -479,6 +537,7 @@ static void play(const char *clip, int flags, run_t *out)
     out->skip_spells = st.skip_spells;
     out->slips = st.clock_slips;
     out->conv_busy = st.hb_conv_busy;
+    out->on_worker = st.hb_worker_converted;
     out->conv_idle = st.hb_conv_idle;
     out->rect_time = st.rect_time;
     out->decoder = st.decoder;
@@ -499,9 +558,24 @@ static const char *decoder_line(const char *info)
     return line;
 }
 
+/* UnixLib rc9's MWC calls and the processor count (cores_test has the
+   same): reelcore_use_cores with 4 cores puts the converter on a worker */
+#include <unistd.h>
+int pthread_mwc_default_np(int on) { (void)on; return 0; }
+int pthread_attr_setmwc_np(pthread_attr_t *attr, int on) { (void)attr; (void)on; return 0; }
+static long cpus = 1;
+long __real_sysconf(int name);
+long __wrap_sysconf(int name)
+{
+    return name == _SC_NPROCESSORS_ONLN ? cpus : __real_sysconf(name);
+}
+
 int main(int argc, char **argv)
 {
     run_t ref, a;
+#ifdef REELCORE_HEVCDEC
+    main_thread = pthread_self();
+#endif
     reelcore_set_log(log_line, 1);
     if (argc < 2) return 1;
 
@@ -696,6 +770,56 @@ int main(int argc, char **argv)
                       "output_hw, %s: %u/%u drawn, sums %08x/%08x, %d+%d conversions, %d held", how[draw_mode], r2.drawn,
                       r1.drawn, r2.crc, r1.crc, to_i420_calls - c0, to_half_calls - h0, hw_live);
             }
+            /* with other cores (MWC): the block's pictures prepared on this
+               thread and converted ahead on the converter thread (a worker),
+               the same pictures each way they're drawn; none converted on
+               this thread through the _only calls, none unprepared, none
+               given back while converted, all given back at the end; a
+               seek part way (the jobs stopped before the flush), and a slow
+               machine (pictures passed over while being converted) */
+            cpus = 4;
+            reelcore_use_cores();
+            for (draw_mode = 1; draw_mode <= 3; draw_mode++)
+                for (int k = 0; k < 3; k++) {
+                    run_t r1, r2;
+                    int c0 = to_i420_calls, h0 = to_half_calls, o0 = only_calls, oh0 = only_half_calls;
+                    cpus = 1;
+                    reelcore_use_cores();
+                    const char *clip = k == 1 && argc > 3 ? argv[3] : argv[2];   /* (the seek: 6 s long) */
+                    if (k == 1) { seek_at = 1.0; seek_to = 3.0; }
+                    play(clip, REELCORE_NO_HEVC_BLOCK, &r1);
+                    cpus = 4;
+                    reelcore_use_cores();
+                    if (k == 1) { seek_at = 1.0; seek_to = 3.0; }
+                    if (k == 2) slow = 0.06;
+                    play(clip, 0, &r2);
+                    slow = 0;
+                    printf("  HEVC block on a worker, drawn %s%s: %u and %u drawn, sums %08x %08x, %u converted on the "
+                           "worker (%d 1:1, %d halved), %d by this thread; %d on this thread through _only, %d unprepared, "
+                           "%d given back while converted, %d held at the end\n", how[draw_mode],
+                           k == 1 ? ", with a seek" : k == 2 ? ", slow" : "", r1.drawn, r2.drawn, r1.crc, r2.crc, r2.on_worker,
+                           only_calls - o0, only_half_calls - oh0, to_i420_calls - c0 + to_half_calls - h0, only_on_main,
+                           only_unprepared, freed_converting, hw_live);
+                    CHECK(only_on_main == 0 && only_unprepared == 0 && freed_converting == 0 && !hw_live,
+                          "on a worker, %s: %d _only on this thread, %d unprepared, %d given back while converted, %d held",
+                          how[draw_mode], only_on_main, only_unprepared, freed_converting, hw_live);
+                    CHECK(r2.on_worker > 10 && only_calls - o0 + only_half_calls - oh0 >= (int)r2.on_worker,
+                          "on a worker, %s: %u converted there (%d _only calls)", how[draw_mode], r2.on_worker,
+                          only_calls - o0 + only_half_calls - oh0);
+                    if (k != 2) {                 /* (slow: which are passed over depends on the timing) */
+                        CHECK(r2.drawn == r1.drawn && r2.drawn > 10 && r2.crc == r1.crc,
+                              "on a worker, %s%s: %u/%u drawn, sums %08x/%08x", how[draw_mode], k ? ", with a seek" : "",
+                              r2.drawn, r1.drawn, r2.crc, r1.crc);
+                        CHECK(to_i420_calls - c0 + to_half_calls - h0 == 0,
+                              "on a worker, %s%s: %d of the block's pictures converted by this thread", how[draw_mode],
+                              k ? ", with a seek" : "", to_i420_calls - c0 + to_half_calls - h0);
+                    }
+                    if (draw_mode == 2 && k == 0)
+                        CHECK(only_half_calls - oh0 > 0, "on a worker, halved: no halved conversions on the worker");
+                }
+            cpus = 1;
+            reelcore_use_cores();
+            asked_hb -= 9;                       /* (nine more uses of the block above) */
             /* the stats panel on: the same pictures again, each pixel
                converted once, every part from one of the block's columns:
                the panel's rectangle into cached memory, blended there and

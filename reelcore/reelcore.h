@@ -280,6 +280,7 @@ typedef struct ReelCoreStats {
     int cores;                        /* cores there are (reelcore_use_cores): more than 1 with MWC */
     int convert_threads;              /* swscale's threads for the last conversion (0 none yet) */
     int deinterlace_threads;          /* the deinterlacer's (0 not deinterlacing) */
+    unsigned hb_worker_converted;     /* the HEVC block's pictures converted on a worker core (MWC) */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 

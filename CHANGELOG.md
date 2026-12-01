@@ -53,9 +53,25 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     worker cores". `cores_test`: 6 conversions (RGB 1:1 and scaled, 8
     and 10-bit; 4:2:2 to 4:2:0 1:1 and halved; deinterlaced) give the
     same pictures with 4 cores as with one, through `sws_scale_frame`,
-    with 4 threads each. Mutation-checked. The HEVC block's own
-    conversion stays on the main thread: hevcdec drives the block while
-    it converts (asked of ReelHWAccel).
+    with 4 threads each. Mutation-checked.
+  - The HEVC block's pictures converted on a worker core (devkit 0.2.26,
+    asked of ReelHWAccel: its ordinary conversions also drive the block,
+    so they can't leave the main thread). The pictures waiting are
+    prepared on the main thread once the block is done with them
+    (`hevcdec_frame_prepare`: their cache cleaned by address, which
+    reaches every core), converted ahead of their time on a converter
+    thread with the `_only` calls (halved in the same pass when the last
+    picture was drawn at half size or less: 4K into an HD overlay), and
+    swapped into the queue as ordinary 4:2:0 pictures, so every way of
+    drawing them is as for the ARM's. A picture due while it's being
+    converted is waited for; nothing of the block's is flushed or closed
+    while one is converted; a halved picture still says the video's size
+    (`reelcore_frame_size`). `ReelCoreStats.hb_worker_converted`; the
+    stats' Converting row says how many. Without other cores, as before.
+    `vc_test`: 1:1, halved and 32bpp, also with a seek and on a slow
+    machine: the same pictures as FFmpeg's on the ARM, none converted by
+    the main thread or through `_only` there, none unprepared, none
+    given back while converted, all given back. Mutation-checked.
   - `reelcore_use_cores_decoding()`, for a program that places its own
     threads (Strada, the web browser: its handoff): only the threads
     reelcore's decoding makes go to the worker cores. UnixLib's program
