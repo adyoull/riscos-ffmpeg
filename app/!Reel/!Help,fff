@@ -459,6 +459,17 @@ format and colours; the sound's codec and profile (e.g. HE-AAC),
 channels, sample rate and bit rate; and the sound output used.
 Times are measured with the centisecond clock, so they're averages.
 
+The other cores (a Raspberry Pi 4)
+----------------------------------
+RISC OS runs on one core. With Multicore's MWC module loaded, Reel
+decodes video on the Pi 4's other three cores too: AV1, VP9, 10-bit
+H.264 and the rest that the ARM decodes (the VideoCore and the HEVC
+block don't need it). Media info's Decoder line and the stats say how
+many threads (e.g. "vp9, 4 threads (MWC: on the worker cores)").
+Without MWC nothing changes. To compare, *Set Reel$NoMWC 1 (ReelEGL$NoMWC
+for !ReelEGL) before starting Reel. Needs UnixLib 5.0.3.13-rc9 or later
+(built in).
+
 Log
 ---
 Release builds keep no log, as it costs a little time while playing:

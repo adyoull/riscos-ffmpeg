@@ -270,6 +270,12 @@ uses its own copy in the module area, which also works. *Help
 PThreadTicker shows it's loaded. It refuses to be killed while a program
 uses it. Licence: docs.Licences.PThreadTicker (BSD).
 
+The other cores (a Raspberry Pi 4): with Multicore's MWC module
+loaded, ffmpeg's and ffplay's threads (decoders' and encoders', x264's)
+run on the Pi 4's other three cores, and the automatic thread counts
+follow (4). Without MWC they stay on one core, as before. *Set
+FFmpeg5$NoMWC 1 to compare.
+
 Known limits
 ------------
 - ffplay uses the whole CPU while it plays (Reel, a separate download,

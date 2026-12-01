@@ -3,6 +3,35 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
+## Not yet released
+
+- **The Raspberry Pi 4's other cores** (Multicore's MWC module, with
+  UnixLib 5.0.3.13-rc9: `pthread_mwc_default_np`,
+  `pthread_attr_setmwc_np`; Multicore's handoff). Multicore measured
+  r147 on a Pi 4: AV1 1080p30 56 fps against 23 on one core, VP9 84
+  against 39, H.264 High 10 47 against 19, x264 27 against 10, with the
+  same pictures.
+  - `reelcore_use_cores()`, at the start of main, opts the program in
+    and returns the cores there are (4 with MWC, else 1). Software video
+    decoders then get a thread a core (dav1d 3, its best); sound,
+    subtitles and the hardware decoders keep one. The reader of a web
+    address or of callbacks stays on the program's own core (sockets
+    and AcornSSL are SWIs). Weak references, so nothing changes with an
+    older UnixLib or without MWC. `ReelCoreStats.threads` and `.cores`;
+    Media info: "vp9, 4 threads (MWC: on the worker cores)".
+  - Reel and ReelEGL call it unless `Reel$NoMWC` (`ReelEGL$NoMWC`) is
+    set; the stats say "ARM, 4 threads (MWC)".
+  - Patch 0031: ffmpeg and ffplay opt in at the start of main, unless
+    `FFmpeg5$NoMWC`; UnixLib then gives workers + 1 for
+    `_SC_NPROCESSORS_ONLN`, so FFmpeg's automatic counts follow.
+  - x264 is built with threads; its processor count comes from
+    `sysconf` (`patches/x264/x264-riscos-cpus.patch`: UnixLib has no
+    `sched_getaffinity`), 1 on one core.
+  - `cores_test`: one thread unless asked and there are cores; with 4,
+    VP9 4 threads and dav1d 3, the pictures identical to one thread's,
+    before and after a seek; Media info says so; the reader kept home.
+    Mutation-checked.
+
 ## 5.1.10-riscos25 and Reel 0.1.32 (2026-11-28): !FFmpeg5, UnixLib 5.0.3.12 (crossdev 1.14), files that stop short, reelcore through callbacks, riscos-mesa 20.3.5-24, devkit 0.2.24
 
 - **Reel: a file that can't be read to its end says so** (Ralph's GitHub
