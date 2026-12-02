@@ -468,7 +468,7 @@ rm -f "$O/reelegl.log"
 env 'ReelEGL$Log'="$O/reelegl.log" "$TOP/tests/qemu/aligntrap.sh" "$O/reelegl_test" "$SAMPLES/long_h264_aac_322_184.mp4" "$SAMPLES/h264_aac_640_360.mp4" "$SAMPLES/twoaudio_h264_aac_322_184.mp4" 2>&1 |
   grep -v "swscaler\|reelcore: \|ffegl: " || bad=1
 for want in "ReelEGL log" "EGL surface .*work area" "EGL surface .*screen" "SDL audio driver" \
-            "GPU presentation: surface on the picture's window" "GPU presentation: surface on the full screen window" \
+            "GPU presentation: surface on the player.s window (work area)" "GPU presentation: surface on the picture.s own window" "GPU presentation: surface on the full screen window" "work area surfaces aren.t shown by the GPU here" \
             "GPU presentation: the GPU shows the picture" "GPU presentation: the GPU doesn't show this window itself"; do
   grep -q "$want" "$O/reelegl.log" || { echo "  the log has no \"$want\""; bad=1; }
 done

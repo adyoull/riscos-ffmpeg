@@ -226,7 +226,7 @@ enum { P_PLAY1, P_VOLUME, P_SPEED, P_SPEEDPLAY, P_SPEEDBACK, P_PICFILL, P_PICFIT
        P_FULLWAIT, P_LOGFLUSH, P_VSYNCOFF, P_UNFULL, P_RESIZE, P_GRIP, P_SIZEHALF, P_SIZEFIT, P_SIZEACTUAL, P_SIZE180, P_PLAY4, P_DROP2, P_PLAY5, P_LIST,
        P_MINI, P_MINIPLAY, P_ONTOP, P_MINIMOVE, P_MINIGRIP, P_MINIBACK, P_DIR, P_OPEN_OTHER, P_OPEN_VIDEO, P_PLAY6, P_SUBDROP, P_SUBHIDE, P_SUBSHOW, P_SUBNEXT, P_STEP, P_STEPPLAY, P_OVLREFUSE, P_OVLMODE, P_OVLPLAY, P_OVLWAIT, P_OVLREDRAW, P_OVLCOVER, P_OVLUNCOVER,
        P_OVLPAUSE, P_OVLRESUME, P_OVLFEWER, P_OVLEGLOFF, P_OVLOFF,
-       P_GPUON, P_GPUPLAY, P_GPUCLICK, P_GPUREDRAW, P_GPUFULL, P_GPUFULLREDRAW, P_GPUUNFULL, P_GPUNOPRES, P_GPUOFF, P_URL, P_URLOPENING, P_URLPLAY, P_CLOSE, P_URLFILE,
+       P_GPUON, P_GPUWAPLAY, P_GPUOLDMESA, P_GPUPLAY, P_GPUCLICK, P_GPUREDRAW, P_GPUFULL, P_GPUFULLREDRAW, P_GPUUNFULL, P_GPUNOPRES, P_GPUOFF, P_URL, P_URLOPENING, P_URLPLAY, P_CLOSE, P_URLFILE,
        P_URLFILEOPENING, P_URLFILEPLAY, P_URLBAD, P_HLSREL, P_HLSRELOPENING, P_ARGURL, P_CLOSE2, P_SOUNDKEY, P_TYPES, P_VOLKEYS, P_FULLSTART,
        P_SUBSBESIDE, P_SUBCS, P_SUBCSAUTO, P_QUIT };
 static int phase = -1, phase_step;
@@ -239,6 +239,7 @@ static int next_is_null(void)
            phase == P_URLOPENING || phase == P_URLFILEOPENING || phase == P_HLSRELOPENING || phase == P_OVLREFUSE || phase == P_OVLPLAY || phase == P_OVLWAIT ||
            phase == P_OVLCOVER || phase == P_OVLUNCOVER || phase == P_OVLRESUME || phase == P_OVLFEWER ||
            phase == P_OVLOFF || phase == P_OVLMODE || phase == P_OVLEGLOFF || phase == P_GPUON || phase == P_GPUPLAY ||
+           phase == P_GPUWAPLAY || phase == P_GPUOLDMESA ||
            phase == P_GPUFULL || phase == P_GPUUNFULL || phase == P_GPUNOPRES || phase == P_GPUOFF;
 }
 
@@ -1244,25 +1245,65 @@ static int next_event(int *b)
            ffegl_video_draw (OpenGL ES 2) in its context; clicks on it are
            clicks on the picture; full screen on the full screen window;
            drawn the usual way again when the GPU doesn't show it itself */
-        case P_GPUON: {
+        case P_GPUON: {                                               /* riscos-mesa 20.3.5-27: the usual work area surface */
             static int classic0;
+            if (phase_step == 0) fake_present_wa = 1;
             MENU_PICK(WIN, M_GPU, -1);
             if (phase_step == 2) classic0 = fake_swaps;
             if (phase_step++ < 12) { fake_time += 0.02; return 0; }
+            CHECK(fake_gpu_surfaces == 1 && fake_gpu_win == WIN && fake_gpu_wa && !child_created && !child_open &&
+                  fake_surfaces == 0 && fake_contexts == 1 && fake_videos == 1,
+                  "GPU on: %d GPU surfaces (on &%x, work area %d), picture window made %d open %d, %d usual surfaces, "
+                  "%d contexts, %d shader sets", fake_gpu_surfaces, fake_gpu_win, fake_gpu_wa, child_created, child_open,
+                  fake_surfaces, fake_contexts, fake_videos);
+            CHECK(fake_swaps == classic0 && ovl_shown == -1 && choices_has("gpu_presentation 1"),
+                  "GPU on: %d usual swaps, overlay %d, saved %d", fake_swaps - classic0, ovl_shown,
+                  choices_has("gpu_presentation 1"));
+            break;
+        }
+        case P_GPUWAPLAY: {                                           /* drawn at the picture area's size; redraws plot it */
+            static int draws0;
+            int *w = st(WIN);
+            if (phase_step == 0) draws0 = fake_video_draws;
+            if (phase_step++ < 30) { fake_time += 0.02; return 0; }
+            if (phase_step == 31) {
+                CHECK(fake_video_draws > draws0 + 10 && fake_gpu_win == WIN && !fake_video_bad &&
+                      fake_video_w == (w[3] - w[1]) / 2 && fake_video_h == (w[4] - w[2] - 64) / 2,
+                      "GPU, work area: %d drawn at %dx%d (want the picture area's %dx%d), surface on &%x, %d without the context",
+                      fake_video_draws - draws0, fake_video_w, fake_video_h, (w[3] - w[1]) / 2, (w[4] - w[2] - 64) / 2,
+                      fake_gpu_win, fake_video_bad);
+                printf("  GPU presentation: %d pictures drawn into the player's work area surface (%dx%d), shown by the GPU\n",
+                       fake_video_draws - draws0, fake_video_w, fake_video_h);
+                fake_gpu_plots = 0;
+                memset(b, 0, 64); b[0] = WIN;
+                return 1;
+            }
+            CHECK(fake_gpu_plots >= 1, "GPU, work area: a redraw of the player's window plotted it %d times", fake_gpu_plots);
+            break;
+        }
+        case P_GPUOLDMESA: {                                          /* !MesaLibs 20.3.5-26: not presented in the work area */
+            static int classic0;                                      /* -> the picture's own window, nested */
+            if (phase_step == 0) fake_present_wa = 0;
+            if (phase_step < 4) {                                     /* (off and on again) */
+                if (phase_step == 0 || phase_step == 2) { phase_step++; click(b, sx(WIN, 100), st(WIN)[2] + 100, 2, WIN, -1); return 6; }
+                phase_step++; b[0] = M_GPU; b[1] = -1; b[2] = -1;
+                if (phase_step == 4) classic0 = fake_swaps;
+                return 9;
+            }
+            if (phase_step++ < 20) { fake_time += 0.02; return 0; }
             {
                 int *w = st(WIN), *c = st(CHILD);
                 CHECK(child_created == 1 && child_btype == 3 && child_open && child_parent == WIN && !child_unnested,
-                      "GPU on: picture window made %d (buttons %d), open %d in &%x, %d not nested", child_created, child_btype,
-                      child_open, child_parent, child_unnested);
+                      "older !MesaLibs: picture window made %d (buttons %d), open %d in &%x, %d not nested", child_created,
+                      child_btype, child_open, child_parent, child_unnested);
                 CHECK(c[1] == w[1] && c[3] == w[3] && c[4] == w[4] && c[2] == w[2] + 64,
-                      "GPU on: picture window at %d,%d-%d,%d (want the picture area of %d,%d-%d,%d)", c[1], c[2], c[3], c[4],
-                      w[1], w[2], w[3], w[4]);
-                CHECK(fake_gpu_surfaces == 1 && fake_gpu_win == CHILD && fake_surfaces == 0 && fake_contexts == 1 && fake_videos == 1,
-                      "GPU on: %d GPU surfaces (on &%x), %d usual surfaces, %d contexts, %d shader sets", fake_gpu_surfaces,
-                      fake_gpu_win, fake_surfaces, fake_contexts, fake_videos);
-                CHECK(fake_swaps == classic0 && ovl_shown == -1 && choices_has("gpu_presentation 1"),
-                      "GPU on: %d usual swaps, overlay %d, saved %d", fake_swaps - classic0, ovl_shown,
-                      choices_has("gpu_presentation 1"));
+                      "older !MesaLibs: picture window at %d,%d-%d,%d (want the picture area of %d,%d-%d,%d)", c[1], c[2],
+                      c[3], c[4], w[1], w[2], w[3], w[4]);
+                CHECK(fake_gpu_surfaces == 1 && fake_gpu_win == CHILD && !fake_gpu_wa && fake_surfaces == 0 &&
+                      fake_contexts == 1 && fake_videos == 1 && fake_swaps == classic0,
+                      "older !MesaLibs: %d GPU surfaces (on &%x, work area %d), %d usual surfaces, %d contexts, %d shader "
+                      "sets, %d usual swaps", fake_gpu_surfaces, fake_gpu_win, fake_gpu_wa, fake_surfaces, fake_contexts,
+                      fake_videos, fake_swaps - classic0);
             }
             break;
         }

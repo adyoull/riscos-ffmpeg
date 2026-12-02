@@ -871,11 +871,14 @@ static void surf_make(int w, int h, int full)
    converted or scaled by the processor, and unlike the overlay it stays
    under menus and other windows.
 
-   riscos-mesa presents visible-area surfaces only, so the picture gets its
-   own window: a child of the player's window (nested, RISC OS 5's Wimp)
-   over the picture area, without furniture, which moves with it; clicks
-   on it count as clicks on the picture. Full screen, the surface is on the
-   full screen window itself. While it's on, the overlay isn't used.
+   The surface is a work area surface at the top of the player's window,
+   as the usual way's: riscos-mesa 20.3.5-27 presents one alone in its
+   window. Where it isn't presented after a few frames (!MesaLibs 20.3.5-26
+   presents visible-area surfaces only), the picture gets its own window
+   instead: a child of the player's window (nested, RISC OS 5's Wimp) over
+   the picture area, without furniture, which moves with it; clicks on it
+   count as clicks on the picture. Full screen, the surface is on the full
+   screen window itself. While it's on, the overlay isn't used.
 
    Drawing falls back to the usual way (the work area surface, the
    overlay), with no error box, when there's no GPU through RISC3D, a
@@ -896,7 +899,9 @@ static struct {
     EGLConfig cfg;                      /* an OpenGL ES 2 window config */
     EGLContext ctx;
     EGLSurface surf;
-    int surf_win;                       /* the window it's on: the child, or the full screen window */
+    int surf_win;                       /* the window it's on: the player's, the child, or the full screen window */
+    int wa, wa_w, wa_h;                 /* it's a work area surface in the player's window, this size */
+    int use_child;                      /* work area surfaces aren't shown by the GPU here: the child instead */
     int child, child_btype;             /* the picture's own window, and its button type */
     int child_open;
     int placed[5];                      /* parent, x0, y0, x1, y1 it was last opened at */
@@ -1042,6 +1047,7 @@ static void gp_surf_free(void)
         gp.ctx = EGL_NO_CONTEXT;
     }
     gp.surf_win = 0;
+    gp.wa = 0;
     gp.swaps = 0;
     gp.presented = 0;
     gp_child_close();
@@ -1055,25 +1061,33 @@ static void gp_fail(const char *why)
     gp_surf_free();
 }
 
-/* The surface for the picture: on the child window, or full screen on the
-   full screen window; the context and shaders the first time. 0, or -1
-   (gp_fail: the caller makes the usual surface). */
-static int gp_surf_make(int full)
+/* The surface for the picture, w x h pixels: a work area surface at the
+   top of the player's window, as the usual way's (riscos-mesa 20.3.5-27's
+   GPU present shows those); or on the child window, where that isn't
+   presented (gp_swap: !MesaLibs 20.3.5-26 presents visible-area surfaces
+   only); or full screen on the full screen window. The context and
+   shaders the first time. 0, or -1 (gp_fail: the caller makes the usual
+   surface). */
+static int gp_surf_make(int w, int h, int full)
 {
     static const EGLint cattr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    EGLint attr[3] = { EGL_NONE, 0, EGL_NONE };
-    int win, sc = full ? 1 : S.wscale > 1 ? S.wscale : 1;
-    if (!full && gp_child_make(mini ? 10 : 3) < 0) {
+    EGLint attr[11], *a = attr;
+    int win, sc = full ? 1 : S.wscale > 1 ? S.wscale : 1, wa = !full && !gp.use_child;
+    if (!full && !wa && gp_child_make(mini ? 10 : 3) < 0) {
         gp_fail("the picture's window can't be made");
         return -1;
     }
-    win = full ? S.full : gp.child;
-    if (gp.surf != EGL_NO_SURFACE && gp.surf_win == win) {
-        if (!full)
+    win = full ? S.full : wa ? S.win : gp.child;
+    if (wa) {                           /* (a window scale shows each pixel sc x sc) */
+        w = w / sc > 0 ? w / sc : 1;
+        h = h / sc > 0 ? h / sc : 1;
+    }
+    if (gp.surf != EGL_NO_SURFACE && gp.surf_win == win && gp.wa == wa && (!wa || (gp.wa_w == w && gp.wa_h == h))) {
+        if (!full && !wa)
             gp_place_child();
         return 0;
     }
-    if (gp.surf != EGL_NO_SURFACE) {    /* another window: a surface for it */
+    if (gp.surf != EGL_NO_SURFACE) {    /* another window or size: a surface for it */
         if (gp.vid && eglMakeCurrent(S.dpy, gp.surf, gp.surf, gp.ctx))
             ffegl_video_free(gp.vid);
         gp.vid = NULL;
@@ -1082,11 +1096,21 @@ static int gp_surf_make(int full)
         gp.surf = EGL_NO_SURFACE;
         gp_child_close();
     }
-    if (sc > 1) {                       /* (180 dpi desktop: each pixel 2x2, as the work area surface) */
-        attr[0] = EGL_WINDOW_SCALE_RISCOS;
-        attr[1] = sc;
+    if (wa) {
+        *a++ = EGL_WORK_AREA_X_RISCOS; *a++ = 0;
+        *a++ = EGL_WORK_AREA_Y_RISCOS; *a++ = 0;
+        *a++ = EGL_WORK_AREA_WIDTH_RISCOS; *a++ = w;
+        *a++ = EGL_WORK_AREA_HEIGHT_RISCOS; *a++ = h;
     }
+    if (sc > 1) {                       /* (180 dpi desktop: each pixel 2x2, as the work area surface) */
+        *a++ = EGL_WINDOW_SCALE_RISCOS;
+        *a++ = sc;
+    }
+    *a = EGL_NONE;
     gp.surf_win = win;
+    gp.wa = wa;
+    gp.wa_w = w;
+    gp.wa_h = h;
     gp.surf = eglCreateWindowSurface(S.dpy, gp.cfg, (EGLNativeWindowType)(intptr_t)win, attr);
     if (gp.surf == EGL_NO_SURFACE) {
         char why[64];
@@ -1094,7 +1118,7 @@ static int gp_surf_make(int full)
         gp_fail(why);
         return -1;
     }
-    if (!full)
+    if (!full && !wa)
         gp_place_child();
     if (gp.ctx == EGL_NO_CONTEXT) {
         eglBindAPI(EGL_OPENGL_ES_API);
@@ -1113,7 +1137,8 @@ static int gp_surf_make(int full)
     eglSwapInterval(S.dpy, full && !S.vsync ? 0 : 1);
     gp.swaps = 0;
     gp.presented = 0;
-    lg("GPU presentation: surface on %s window &%x%s", full ? "the full screen" : "the picture's", win,
+    lg("GPU presentation: surface on %s &%x%s", full ? "the full screen window" :
+       wa ? "the player's window (work area)" : "the picture's own window", win,
        sc > 1 ? ", each pixel shown 2x2 (180 dpi desktop)" : "");
     return 0;
 }
@@ -1149,7 +1174,12 @@ static void gp_swap(void)
     gp.drawn++;
     if (++gp.swaps == GP_CHECK_SWAPS) {
         eglQuerySurface(S.dpy, gp.surf, EGL_PRESENT_RISCOS, &pres);
-        if (pres != EGL_TRUE)
+        if (pres != EGL_TRUE && gp.wa) {  /* (!MesaLibs before 20.3.5-27: the picture's own window) */
+            lg("GPU presentation: work area surfaces aren't shown by the GPU here (!MesaLibs before 20.3.5-27); "
+               "the picture's own window instead");
+            gp.use_child = 1;
+            gp_surf_free();             /* (the caller makes it again: pic_remake) */
+        } else if (pres != EGL_TRUE)
             gp_fail("the GPU doesn't show this window itself (frames would be read back and plotted)");
         else {
             gp.presented = 1;
@@ -1217,7 +1247,7 @@ static void pic_make(int w, int h, int full)
 #ifdef REEL_EGL
     if (gp_wanted()) {
         surf_free();                    /* (one or the other) */
-        if (gp_surf_make(full) == 0)
+        if (gp_surf_make(w, h, full) == 0)
             return;
     } else
         gp_surf_free();
@@ -1998,6 +2028,8 @@ static void draw_rects(int w, int *b, int more, int update)
                rectangle; the full screen surface is redrawn after the loop */
             if (!(S.fullscreen && w == S.full) && S.surf != EGL_NO_SURFACE && S.have_frame)
                 eglPlotSurfaceRISCOS(S.dpy, S.surf, b);
+            else if (gp.wa && gp.surf != EGL_NO_SURFACE && w == gp.surf_win && S.have_frame)
+                eglPlotSurfaceRISCOS(S.dpy, gp.surf, b);   /* (GPU presentation: its work area surface) */
 #else
             sprite_plot(ox + pic.x0, oy + pic.y1, &c);
 #endif
@@ -2017,7 +2049,7 @@ static void redraw(int *block)
 {
     _kernel_swi_regs r;
 #ifdef REEL_EGL
-    if (gp.surf != EGL_NO_SURFACE && block[0] == gp.surf_win) {
+    if (gp.surf != EGL_NO_SURFACE && block[0] == gp.surf_win && !gp.wa) {
         gp_redraw(block);               /* the picture's window, or full screen, on the GPU */
         return;
     }

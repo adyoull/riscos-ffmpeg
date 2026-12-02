@@ -43,9 +43,11 @@ How it draws
   into RGB and scales them, and shows the window itself (riscos-mesa's
   GPU present). Nothing of the picture is converted or scaled by the
   processor, and unlike a hardware overlay it stays under menus and other
-  windows. The picture then has a window of its own inside the player's
-  (riscos-mesa shows whole windows), which moves with it; clicks on it
-  are clicks on the picture. Full screen uses the full screen window.
+  windows. With !MesaLibs 20.3.5-27 or later the picture stays where it
+  always is, at the top of the window. With 20.3.5-26 (whose GPU shows
+  whole windows only) it gets a window of its own inside the player's,
+  which moves with it; clicks on it are clicks on the picture. Full
+  screen uses the full screen window.
   The overlay isn't used while it's on. "(in use)" on the menu item means
   the GPU shows the frames. Without a GPU through RISC3D the item is
   shaded; if anything goes wrong (or the GPU doesn't show the window

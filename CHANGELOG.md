@@ -12,10 +12,12 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   Cr planes uploaded as textures, turned into RGB (BT.601/709, video or
   full range) and scaled by a shader. Nothing of the picture is converted
   or scaled by the processor, and it stays under menus and other windows.
-  riscos-mesa presents visible-area surfaces only, so the picture gets a
-  window of its own, nested in the player's over the picture area (clicks
-  on it are clicks on the picture); full screen uses the full screen
-  window. The overlay isn't used meanwhile. If there's no GPU, anything
+  The surface is the usual work area surface at the top of the player's
+  window, which riscos-mesa 20.3.5-27's GPU present shows (one alone in
+  its window); where it isn't shown after 3 frames (20.3.5-26 presents
+  visible-area surfaces only) the picture gets a window of its own,
+  nested in the player's over the picture area (clicks on it are clicks
+  on the picture); full screen uses the full screen window. The overlay isn't used meanwhile. If there's no GPU, anything
   fails, or the GPU doesn't show the window itself after 3 frames, ReelEGL
   draws the usual way and the log says why. Media info and the stats
   panel say which.
@@ -33,7 +35,9 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     an ELF file (`ReelEGL,e1f`, run by !Run). Its decoding threads alone
     go to the worker cores (`reelcore_use_cores_decoding`).
   - riscos-mesa's devkit 20.3.5-26 (was -24).
-  - `reelegl_test`: the picture's window nested over the picture area,
+  - `reelegl_test`: with 20.3.5-27's present, the work area surface
+    drawn at the picture area's size and plotted by redraws; without it,
+    the picture's window nested over the picture area,
     pictures drawn with the GPU's context current at its size, clicks
     pause, redraws (window and full screen) are EGL's, full screen and
     back, drawn the usual way when the GPU doesn't show it, switched off

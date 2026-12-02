@@ -89,6 +89,8 @@ EGLBoolean eglInitialize(EGLDisplay d, EGLint *ma, EGLint *mi) { if (ma) *ma = 1
    contexts, and window surfaces on it (surface 3, one at a time) that the
    GPU presents itself while fake_present is set */
 int fake_gpu, fake_present = 1;
+int fake_present_wa;                                 /* (riscos-mesa 20.3.5-27: work area surfaces presented too) */
+int fake_gpu_wa, fake_gpu_wa_w, fake_gpu_wa_h;       /* the GPU surface is a work area one, this size */
 int fake_gpu_win, fake_gpu_w, fake_gpu_h, fake_gpu_swaps, fake_gpu_scale, fake_egl_redraws;
 int fake_gpu_surfaces, fake_ctx_current, fake_contexts;
 void (*fake_gpu_size)(int win, int *w, int *h);    /* the test's: a window's visible area in pixels */
@@ -146,9 +148,11 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, EGLNativeWindowType
     if (c == (EGLConfig)3) {                          /* the GPU's: a visible-area surface on window w */
         if (fake_gpu_surfaces || (long)w <= 0) return EGL_NO_SURFACE;
         fake_gpu_scale = 1;
+        fake_gpu_wa = 0;
         for (; a && *a != EGL_NONE; a += 2) {
             if (a[0] == EGL_WINDOW_SCALE_RISCOS) fake_gpu_scale = a[1];
-            else if (a[0] >= EGL_WORK_AREA_X_RISCOS && a[0] <= EGL_WORK_AREA_HEIGHT_RISCOS) return EGL_NO_SURFACE;
+            else if (a[0] == EGL_WORK_AREA_WIDTH_RISCOS) { fake_gpu_wa = 1; fake_gpu_wa_w = a[1]; }
+            else if (a[0] == EGL_WORK_AREA_HEIGHT_RISCOS) fake_gpu_wa_h = a[1];
         }
         fake_gpu_surfaces++;
         fake_gpu_win = (int)(long)w;
@@ -188,10 +192,13 @@ EGLBoolean eglUnlockSurfaceKHR(EGLDisplay d, EGLSurface s) { fake_locked = 0; re
 EGLBoolean eglQuerySurface(EGLDisplay d, EGLSurface s, EGLint attr, EGLint *v)
 {
     if (s == (EGLSurface)3) {
-        if (fake_gpu_size)                            /* (the window's size now: a visible-area surface follows it) */
+        if (fake_gpu_wa) {                            /* (a work area surface: its own size) */
+            fake_gpu_w = fake_gpu_wa_w * fake_gpu_scale;
+            fake_gpu_h = fake_gpu_wa_h * fake_gpu_scale;
+        } else if (fake_gpu_size)                     /* (the window's size now: a visible-area surface follows it) */
             fake_gpu_size(fake_gpu_win, &fake_gpu_w, &fake_gpu_h);
         *v = attr == EGL_WIDTH ? fake_gpu_w / fake_gpu_scale : attr == EGL_HEIGHT ? fake_gpu_h / fake_gpu_scale :
-             attr == 0x3FFD ? (fake_present ? EGL_TRUE : EGL_FALSE) : 0;      /* (EGL_PRESENT_RISCOS) */
+             attr == 0x3FFD ? (fake_present && (!fake_gpu_wa || fake_present_wa) ? EGL_TRUE : EGL_FALSE) : 0;   /* (EGL_PRESENT_RISCOS) */
         return EGL_TRUE;
     }
     switch (attr) {
@@ -223,8 +230,10 @@ EGLBoolean eglRedrawWindowRISCOS(EGLDisplay d, int *block) { fake_egl_redraws++;
 /* riscos-mesa 20.3.5-13: whether a swap now would wait for the vsync */
 int fake_swap_would_wait, fake_would_wait_asks;
 EGLBoolean eglSwapWouldWaitRISCOS(EGLDisplay d, EGLSurface s) { fake_would_wait_asks++; return fake_swap_would_wait ? EGL_TRUE : EGL_FALSE; }
+int fake_gpu_plots;
 EGLBoolean eglPlotSurfaceRISCOS(EGLDisplay d, EGLSurface s, const int *block)
 {
+    if (s == (EGLSurface)3) { fake_gpu_plots++; return EGL_TRUE; }
     if (!mem) return EGL_FALSE;
     fake_plots++;
     return EGL_TRUE;
