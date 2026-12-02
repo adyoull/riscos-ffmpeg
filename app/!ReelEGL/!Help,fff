@@ -36,6 +36,21 @@ How it draws
   the screen's refresh) waits for it without holding up decoding;
   Media info's Drawing line counts those ("waited") and any a newer one
   replaced before it was shown ("replaced").
+- GPU presentation (the window menu; off at first, kept in Choices):
+  where riscos-mesa reaches a GPU through RISC3D (a Raspberry Pi 4 with
+  !RISC3D, natively), each picture is drawn with OpenGL ES 2 instead:
+  its Y, Cb and Cr planes go to the GPU as textures, the GPU turns them
+  into RGB and scales them, and shows the window itself (riscos-mesa's
+  GPU present). Nothing of the picture is converted or scaled by the
+  processor, and unlike a hardware overlay it stays under menus and other
+  windows. The picture then has a window of its own inside the player's
+  (riscos-mesa shows whole windows), which moves with it; clicks on it
+  are clicks on the picture. Full screen uses the full screen window.
+  The overlay isn't used while it's on. "(in use)" on the menu item means
+  the GPU shows the frames. Without a GPU through RISC3D the item is
+  shaded; if anything goes wrong (or the GPU doesn't show the window
+  itself) ReelEGL draws the usual way and the log says why; choosing it
+  again tries again.
 - Subtitles (V, J, the Subtitles menu and its Character set, subtitle
   files beside the video or in Subs, or dropped on it), chapters (Page Up/Down, the Chapters menu), frame
   steps (. and , while paused) and turned phone videos work as in Reel
@@ -56,8 +71,13 @@ How it draws
 
 Needs
 -----
-As Reel. The EGL and OpenGL libraries are built in (from riscos-mesa
-20.3.5-7pre12); no modules are needed for them.
+As Reel, and !MesaLibs 20.3.5-26 or later (riscos-mesa's EGL and OpenGL
+libraries, with its GPU library) and !SharedLibs in !Boot.Resources:
+ReelEGL loads them rather than having them built in (it's a "mixed"
+program, an ELF file run by !SharedLibs's so/2 loader), so it uses the GPU
+driver of the !MesaLibs you have. !Run boots them if they haven't been,
+and says if they're missing. For GPU presentation, also !RISC3D (RISC3D
+module 0.05 or later, with V3DRender 0.31 or later on a Pi 4).
 
 Licence
 -------

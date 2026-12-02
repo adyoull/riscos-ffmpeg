@@ -32,12 +32,28 @@ RMEnsure SharedSound 1.07 IfThere System:Modules.SSound Then RMLoad System:Modul
 RMEnsure StreamManager 0.03 IfThere System:Modules.StreamMan Then RMLoad System:Modules.StreamMan
 RMEnsure SharedSoundBuffer 0.07 IfThere System:Modules.SSBuffer Then RMLoad System:Modules.SSBuffer
 
-| The program is about 37MB (it includes riscos-mesa's EGL and OpenGL);
-| its memory for pictures and sound is in a dynamic area ("ReelEGL Heap").
-WimpSlot -min 49152K -max 49152K
+| EGL and OpenGL (riscos-mesa's, with its GPU library) come from !MesaLibs,
+| 20.3.5-26 or later, loaded through !SharedLibs's so/2 loader: both booted
+| here if they haven't been (booting !MesaLibs puts the loader into
+| !SharedLibs). The loader looks for the libraries where ReelEGL$LD$Env says.
+If "<SharedLibs$Dir>" = "" Then IfThere Boot:Resources.!SharedLibs.!Boot Then Run Boot:Resources.!SharedLibs.!Boot
+If "<MesaLibs$Dir>" = "" Then IfThere Boot:Resources.!MesaLibs.!Boot Then Run Boot:Resources.!MesaLibs.!Boot
+Unset ReelEGL$SO2
+IfThere SharedLibs:lib.ld-riscos-eabihf/so Then Set ReelEGL$SO2 1
+If "<ReelEGL$SO2>" = "" Then Error ReelEGL needs !SharedLibs and !MesaLibs 20.3.5-26 or later in !Boot.Resources
+If "<MesaLibs$Dir>" = "" Then Error ReelEGL needs !MesaLibs 20.3.5-26 or later in !Boot.Resources
+Unset ReelEGL$GPULib
+IfThere <MesaLibs$Dir>.lib.libMesaGPU/so/1 Then Set ReelEGL$GPULib 1
+If "<ReelEGL$GPULib>" = "" Then Error ReelEGL needs !MesaLibs 20.3.5-26 or later (with libMesaGPU) in !Boot.Resources
+Set ReelEGL$LD$Env "LD_LIBRARY_PATH=/MesaLibs:"
+
+| The program (FFmpeg and the player) is about 20MB, and !MesaLibs's
+| libraries are loaded beside it (about 25MB); its memory for pictures and
+| sound is in a dynamic area ("ReelEGL Heap").
+WimpSlot -min 61440K -max 61440K
 | Log (<Wimp$ScrapDir>.ReelEGLLog; Log on the icon bar menu opens it): off in
 | release builds, as it costs a little time while playing. For one, put a |
 | in front of the next line. (Test builds come with it commented out. A
 | *Set ReelEGL$Log <file> of your own is left alone.)
 If "<ReelEGL$Log>"="" Then Set ReelEGL$Log off
-Run <ReelEGL$Dir>.!RunImage %*0
+Run <ReelEGL$Dir>.ReelEGL %*0

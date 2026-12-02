@@ -34,7 +34,21 @@ arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -o "$O/mesa_eglim
   -lopus -lvorbisenc -lvorbis -logg /usr/arm-linux-gnueabihf/lib/libstdc++.so.6 -lm -lpthread \
   2>"$O/link.log" || { cat "$O/link.log"; exit 1; }
 
+# ffegl_video_draw (OpenGL ES 2: planes as textures, a shader for the colours)
+$CC -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -c "$TOP/ffegl/ffegl_video.c" -o "$O/ffegl_video.o"
+$CC -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -I$HERE/.. -c "$HERE/mesa_gles2_test.c" -o "$O/mesa_gles2_test.o"
+arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -o "$O/mesa_gles2_test" \
+  "$O/mesa_gles2_test.o" "$O/ffegl_video.o" "$O/reelcore.o" "$O/fake_sdl.o" "$O/riscos_shim.o" \
+  "$O/libEGL.a" "$O/libOSMesa.a" "$DEVKIT/lib/libz.a" \
+  -L$S/lib -lavfilter -lpostproc -lavformat -lavcodec -lswscale -lswresample -lavutil -ldav1d -lx264 -lmp3lame \
+  -lopus -lvorbisenc -lvorbis -logg /usr/arm-linux-gnueabihf/lib/libstdc++.so.6 -lm -lpthread \
+  2>"$O/link2.log" || { cat "$O/link2.log"; exit 1; }
+
 bad=0
+for clip in h264_aac_322_182.mp4 h264_aac_640_360.mp4 hevc_10bit_322_182.mkv; do
+  "$TOP/tests/qemu/aligntrap.sh" "$O/mesa_gles2_test" "$TOP/tests/qemu/samples/$clip" 2>&1 |
+    grep -v "swscaler\|reelcore: \|ffegl: " || bad=1
+done
 for clip in h264_aac_322_182.mp4 h264_aac_640_360.mp4; do
   echo "== mesa_eglimage_test $clip ($(basename "$DEVKIT"))"
   "$TOP/tests/qemu/aligntrap.sh" "$O/mesa_eglimage_test" "$TOP/tests/qemu/samples/$clip" 2>&1 |

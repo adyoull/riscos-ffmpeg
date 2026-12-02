@@ -126,8 +126,12 @@ open(p, "w").write(s.replace(off, "| " + off))
 PY
   ;; esac
   python3 "$TOP/tools/mksprites.py" --$lc "$R/!Sprites,ff9"
-  ${CROSS}strip -o "$TMP/$lc.elf" "$STAGE/bin/$lc"
-  "$ELF2AIF" -e "$TMP/$lc.elf" "$R/!RunImage,ff8" >/dev/null
+  if [ "$app" = ReelEGL ]; then                   # a mixed program: stays ELF, run by !SharedLibs
+    ${CROSS}strip -o "$R/ReelEGL,e1f" "$STAGE/bin/$lc"
+  else
+    ${CROSS}strip -o "$TMP/$lc.elf" "$STAGE/bin/$lc"
+    "$ELF2AIF" -e "$TMP/$lc.elf" "$R/!RunImage,ff8" >/dev/null
+  fi
   cp "$TOP/third_party/pthreadticker/PThrTicker" "$R/PThrTicker,ffa"
   mkdir -p "$R/docs/source/c" "$R/docs/source/h"
   cp -r "$D/Licences" "$R/docs/Licences"
@@ -142,6 +146,7 @@ PY
   cp "$TOP/common/proginfo.h"  "$R/docs/source/h/proginfo,fff"
   if [ "$app" = ReelEGL ]; then
     cp "$TOP/ffegl/ffegl.c"  "$R/docs/source/c/ffegl,fff"
+    cp "$TOP/ffegl/ffegl_video.c"  "$R/docs/source/c/ffegl_video,fff"
     cp "$TOP/ffegl/ffegl.h"  "$R/docs/source/h/ffegl,fff"
   fi
   cp "$TOP/tools/mksprites.py" "$R/docs/source/mksprites_py,fff"

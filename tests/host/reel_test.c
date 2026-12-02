@@ -78,11 +78,13 @@ static double vol_before_keys;
 #define PROGINFO 0x500                /* About this program (Info on the icon bar menu) */
 #define URLW 0x600                    /* the Open address window */
 #define COVERW 0x700                  /* another task's window, put over the picture */
+#define CHILD 0x800                   /* ReelEGL's GPU presentation: the picture's own window, nested */
 #define SCR_W 1920                    /* pixels; eig 1 -> 3840 x 2160 OS units */
 #define SCR_H 1080
 
 static int created, opened_w, opened_h, win_x0, win_y1, full_open, win_open, nicons;
-static int state[5][9];               /* window states: [0] WIN, [1] FULL, [2] INFO, [3] MINI, [4] URLW */
+static int state[6][9];               /* window states: [0] WIN, [1] FULL, [2] INFO, [3] MINI, [4] URLW, [5] CHILD */
+static int child_created, child_btype, child_open, child_parent, child_unnested;
 static int info_created, info_open, info_updates, info_texts;
 static char info_seen[8192];          /* what Wimp_TextOp drew in the info window */
 static int drawing_info;
@@ -101,7 +103,11 @@ static char choices_dir[64];
 #endif
 
 /* the window menu (reel.c's WM_*) */
-enum { M_INFO, M_STATS, M_FULL, M_MINI, M_ONTOP, M_SIZE, M_PIC, M_DEINT, M_SPEED, M_TRACK, M_SUBS, M_CHAP, M_LIST, M_AB, M_LOOP, M_FAST, M_VSYNC, M_HWACCEL, M_CLOSE };
+enum { M_INFO, M_STATS, M_FULL, M_MINI, M_ONTOP, M_SIZE, M_PIC, M_DEINT, M_SPEED, M_TRACK, M_SUBS, M_CHAP, M_LIST, M_AB, M_LOOP, M_FAST, M_VSYNC, M_HWACCEL,
+#ifdef REEL_EGL
+       M_GPU,
+#endif
+       M_CLOSE };
 static char title[64];
 static int *title_ptr;
 static int proginfo_made, proginfo_icons, bar_info_sub = -99;
@@ -109,7 +115,11 @@ static char proginfo_seen[512];     /* "Name:=Reel|Purpose:=..|" from the window
 static int proginfo_fields;         /* values in display fields (grey, "R2" slabbed in), as other programs' */
 static char pic_menu_seen[256];     /* the Picture submenu's items, "Fit|Fill (crop)|..." */
 
-static int *st(int w) { return state[w == FULL ? 1 : w == INFO ? 2 : w == MINI ? 3 : w == URLW ? 4 : 0]; }
+static int *st(int w) { return state[w == FULL ? 1 : w == INFO ? 2 : w == MINI ? 3 : w == URLW ? 4 : w == CHILD ? 5 : 0]; }
+#ifdef REEL_EGL
+/* (fake EGL: the size of a GPU surface's window, in pixels: eig 1) */
+static void gpu_size(int w, int *pw, int *ph) { *pw = (st(w)[3] - st(w)[1]) / 2; *ph = (st(w)[4] - st(w)[2]) / 2; }
+#endif
 
 /* web addresses (REEL_TEST_URL: tests/host/httpserve.py serving the clip and
    its video-only and sound-only copies) */
@@ -215,7 +225,8 @@ enum { P_PLAY1, P_VOLUME, P_SPEED, P_SPEEDPLAY, P_SPEEDBACK, P_PICFILL, P_PICFIT
        P_INFO, P_INFOPLAY, P_INFOCLOSE, P_PANEL, P_PANELOFF, P_PAUSE, P_PAUSED, P_RESUME, P_PLAY2, P_SEEKBAR, P_PLAY3, P_FULL, P_PLAYFULL, P_PTRHIDE,
        P_FULLWAIT, P_LOGFLUSH, P_VSYNCOFF, P_UNFULL, P_RESIZE, P_GRIP, P_SIZEHALF, P_SIZEFIT, P_SIZEACTUAL, P_SIZE180, P_PLAY4, P_DROP2, P_PLAY5, P_LIST,
        P_MINI, P_MINIPLAY, P_ONTOP, P_MINIMOVE, P_MINIGRIP, P_MINIBACK, P_DIR, P_OPEN_OTHER, P_OPEN_VIDEO, P_PLAY6, P_SUBDROP, P_SUBHIDE, P_SUBSHOW, P_SUBNEXT, P_STEP, P_STEPPLAY, P_OVLREFUSE, P_OVLMODE, P_OVLPLAY, P_OVLWAIT, P_OVLREDRAW, P_OVLCOVER, P_OVLUNCOVER,
-       P_OVLPAUSE, P_OVLRESUME, P_OVLFEWER, P_OVLEGLOFF, P_OVLOFF, P_URL, P_URLOPENING, P_URLPLAY, P_CLOSE, P_URLFILE,
+       P_OVLPAUSE, P_OVLRESUME, P_OVLFEWER, P_OVLEGLOFF, P_OVLOFF,
+       P_GPUON, P_GPUPLAY, P_GPUCLICK, P_GPUREDRAW, P_GPUFULL, P_GPUFULLREDRAW, P_GPUUNFULL, P_GPUNOPRES, P_GPUOFF, P_URL, P_URLOPENING, P_URLPLAY, P_CLOSE, P_URLFILE,
        P_URLFILEOPENING, P_URLFILEPLAY, P_URLBAD, P_HLSREL, P_HLSRELOPENING, P_ARGURL, P_CLOSE2, P_SOUNDKEY, P_TYPES, P_VOLKEYS, P_FULLSTART,
        P_SUBSBESIDE, P_SUBCS, P_SUBCSAUTO, P_QUIT };
 static int phase = -1, phase_step;
@@ -227,7 +238,8 @@ static int next_is_null(void)
            phase == P_ABPLAY || phase == P_MINIPLAY || phase == P_ONTOP || phase == P_URLPLAY || phase == P_URLFILEPLAY ||
            phase == P_URLOPENING || phase == P_URLFILEOPENING || phase == P_HLSRELOPENING || phase == P_OVLREFUSE || phase == P_OVLPLAY || phase == P_OVLWAIT ||
            phase == P_OVLCOVER || phase == P_OVLUNCOVER || phase == P_OVLRESUME || phase == P_OVLFEWER ||
-           phase == P_OVLOFF || phase == P_OVLMODE || phase == P_OVLEGLOFF;
+           phase == P_OVLOFF || phase == P_OVLMODE || phase == P_OVLEGLOFF || phase == P_GPUON || phase == P_GPUPLAY ||
+           phase == P_GPUFULL || phase == P_GPUUNFULL || phase == P_GPUNOPRES || phase == P_GPUOFF;
 }
 
 /* The picture (sprite or surface) holds the current frame as reelcore
@@ -1225,6 +1237,143 @@ static int next_event(int *b)
             check_picture("hardware acceleration off");
             break;
         }
+#ifdef REEL_EGL
+        /* GPU presentation (a GPU through RISC3D: fake_gpu): the picture's
+           own window, nested in the player's over the picture area, a
+           surface on it that the GPU shows, each picture drawn with
+           ffegl_video_draw (OpenGL ES 2) in its context; clicks on it are
+           clicks on the picture; full screen on the full screen window;
+           drawn the usual way again when the GPU doesn't show it itself */
+        case P_GPUON: {
+            static int classic0;
+            MENU_PICK(WIN, M_GPU, -1);
+            if (phase_step == 2) classic0 = fake_swaps;
+            if (phase_step++ < 12) { fake_time += 0.02; return 0; }
+            {
+                int *w = st(WIN), *c = st(CHILD);
+                CHECK(child_created == 1 && child_btype == 3 && child_open && child_parent == WIN && !child_unnested,
+                      "GPU on: picture window made %d (buttons %d), open %d in &%x, %d not nested", child_created, child_btype,
+                      child_open, child_parent, child_unnested);
+                CHECK(c[1] == w[1] && c[3] == w[3] && c[4] == w[4] && c[2] == w[2] + 64,
+                      "GPU on: picture window at %d,%d-%d,%d (want the picture area of %d,%d-%d,%d)", c[1], c[2], c[3], c[4],
+                      w[1], w[2], w[3], w[4]);
+                CHECK(fake_gpu_surfaces == 1 && fake_gpu_win == CHILD && fake_surfaces == 0 && fake_contexts == 1 && fake_videos == 1,
+                      "GPU on: %d GPU surfaces (on &%x), %d usual surfaces, %d contexts, %d shader sets", fake_gpu_surfaces,
+                      fake_gpu_win, fake_surfaces, fake_contexts, fake_videos);
+                CHECK(fake_swaps == classic0 && ovl_shown == -1 && choices_has("gpu_presentation 1"),
+                      "GPU on: %d usual swaps, overlay %d, saved %d", fake_swaps - classic0, ovl_shown,
+                      choices_has("gpu_presentation 1"));
+            }
+            break;
+        }
+        case P_GPUPLAY: {
+            static int draws0, swaps0, classic0;
+            if (phase_step == 0) { draws0 = fake_video_draws; swaps0 = fake_gpu_swaps; classic0 = fake_swaps; }
+            if (phase_step++ < 30) { fake_time += 0.02; return 0; }
+            {
+                int *c = st(CHILD);
+                CHECK(fake_video_draws > draws0 + 10 && fake_gpu_swaps >= fake_video_draws - draws0 + swaps0 - 1 &&
+                      fake_swaps == classic0 && !fake_video_bad,
+                      "GPU play: %d drawn, %d swaps, %d usual swaps, %d drawn without its context", fake_video_draws - draws0,
+                      fake_gpu_swaps - swaps0, fake_swaps - classic0, fake_video_bad);
+                CHECK(fake_video_w == (c[3] - c[1]) / 2 && fake_video_h == (c[4] - c[2]) / 2,
+                      "GPU play: drawn %dx%d (want the picture window's %dx%d pixels)", fake_video_w, fake_video_h,
+                      (c[3] - c[1]) / 2, (c[4] - c[2]) / 2);
+                CHECK(fake_gpu_win == CHILD, "GPU play: given up on (surface on &%x)", fake_gpu_win);
+            }
+            printf("  GPU presentation: %d pictures drawn with OpenGL ES 2 into the picture's own window (%dx%d)\n",
+                   fake_video_draws - draws0, fake_video_w, fake_video_h);
+            break;
+        }
+        case P_GPUCLICK:                                              /* a click on the picture's window pauses */
+            if (phase_step == 0) { phase_step++; click(b, sx(WIN, 100), st(CHILD)[2] + 100, 4, CHILD, -1); return 6; }
+            if (phase_step == 1) {
+                phase_step++;
+                CHECK(reelcore_paused(v) && caret_win == WIN, "a click on the picture's window: paused %d, caret in &%x",
+                      reelcore_paused(v), caret_win);
+                click(b, sx(WIN, 100), st(CHILD)[2] + 100, 4, CHILD, -1);
+                return 6;
+            }
+            CHECK(!reelcore_paused(v), "a second click: still paused");
+            break;
+        case P_GPUREDRAW:                                             /* its redraws: EGL shows the last frame again */
+            if (phase_step++ == 0) {
+                fake_egl_redraws = 0;
+                memset(b, 0, 64); b[0] = CHILD;
+                return 1;
+            }
+            CHECK(fake_egl_redraws == 1, "a redraw of the picture's window: eglRedrawWindowRISCOS called %d times",
+                  fake_egl_redraws);
+            break;
+        case P_GPUFULL: {                                             /* full screen: the surface on the full screen window */
+            static int draws0;
+            if (phase_step == 0) { phase_step++; key_event(b, WIN, 'f'); return 8; }
+            if (phase_step == 1) draws0 = fake_video_draws;
+            if (phase_step++ < 20) { fake_time += 0.02; return 0; }
+            CHECK(reel_test_fullscreen() && fake_gpu_win == FULL && fake_gpu_surfaces == 1 && !child_open && fake_surfaces == 0 &&
+                  fake_video_draws > draws0 + 5 && fake_video_w == SCR_W && fake_video_h == SCR_H && !fake_video_bad,
+                  "GPU full screen: full %d, surface on &%x (%d), picture window open %d, %d usual surfaces, %d drawn at %dx%d",
+                  reel_test_fullscreen(), fake_gpu_win, fake_gpu_surfaces, child_open, fake_surfaces,
+                  fake_video_draws - draws0, fake_video_w, fake_video_h);
+            break;
+        }
+        case P_GPUFULLREDRAW:                                         /* ... and its redraws are EGL's too */
+            if (phase_step++ == 0) {
+                fake_egl_redraws = 0;
+                memset(b, 0, 64); b[0] = FULL;
+                return 1;
+            }
+            CHECK(fake_egl_redraws == 1, "a redraw of the full screen window: eglRedrawWindowRISCOS called %d times",
+                  fake_egl_redraws);
+            break;
+        case P_GPUUNFULL: {
+            static int draws0;
+            if (phase_step == 0) { phase_step++; key_event(b, FULL, 27); return 8; }   /* Escape */
+            if (phase_step == 1) draws0 = fake_video_draws;
+            if (phase_step++ < 20) { fake_time += 0.02; return 0; }
+            CHECK(!reel_test_fullscreen() && fake_gpu_win == CHILD && child_open && child_parent == WIN &&
+                  fake_video_draws > draws0 + 5 && fake_video_w == (st(CHILD)[3] - st(CHILD)[1]) / 2,
+                  "GPU back from full screen: full %d, surface on &%x, picture window open %d in &%x, %d drawn at %d wide",
+                  reel_test_fullscreen(), fake_gpu_win, child_open, child_parent, fake_video_draws - draws0, fake_video_w);
+            break;
+        }
+        case P_GPUNOPRES: {                                           /* the GPU doesn't show it itself: the usual way */
+            static int classic0;
+            if (phase_step == 0) fake_present = 0;
+            if (phase_step < 2) {                                     /* (off and on: tried again) */
+                if (phase_step == 0) { phase_step++; click(b, sx(WIN, 100), st(WIN)[2] + 100, 2, WIN, -1); return 6; }
+                phase_step++; b[0] = M_GPU; b[1] = -1; b[2] = -1; return 9;
+            }
+            if (phase_step < 4) {
+                if (phase_step == 2) { phase_step++; click(b, sx(WIN, 100), st(WIN)[2] + 100, 2, WIN, -1); return 6; }
+                phase_step++; b[0] = M_GPU; b[1] = -1; b[2] = -1; classic0 = fake_swaps; return 9;
+            }
+            if (phase_step++ < 30) { fake_time += 0.02; return 0; }
+            CHECK(fake_gpu_surfaces == 0 && fake_contexts == 0 && fake_videos == 0 && !child_open && fake_surfaces == 1 &&
+                  fake_swaps > classic0 + 5 && !fake_video_bad,
+                  "not shown by the GPU: %d GPU surfaces, %d contexts, %d shader sets, picture window open %d, %d usual surfaces, "
+                  "%d usual swaps", fake_gpu_surfaces, fake_contexts, fake_videos, child_open, fake_surfaces, fake_swaps - classic0);
+            check_picture("not shown by the GPU: drawn the usual way");
+            fake_present = 1;
+            break;
+        }
+        case P_GPUOFF: {                                              /* switched off: saved, the usual way */
+            static int classic0;
+            MENU_PICK(WIN, M_GPU, -1);
+            if (phase_step == 2) classic0 = fake_swaps;
+            if (phase_step++ < 20) { fake_time += 0.02; return 0; }
+            CHECK(choices_has("gpu_presentation 0") && fake_gpu_surfaces == 0 && fake_surfaces == 1 && fake_swaps > classic0 + 5,
+                  "GPU off: saved %d, %d GPU surfaces, %d usual surfaces, %d usual swaps", choices_has("gpu_presentation 0"),
+                  fake_gpu_surfaces, fake_surfaces, fake_swaps - classic0);
+            check_picture("GPU presentation off");
+            break;
+        }
+#else
+        case P_GPUON: case P_GPUPLAY: case P_GPUCLICK: case P_GPUREDRAW: case P_GPUFULL: case P_GPUFULLREDRAW: case P_GPUUNFULL:
+        case P_GPUNOPRES:
+        case P_GPUOFF:
+            break;                                                    /* (Reel: no EGL) */
+#endif
         case P_URL:                                                   /* Open address..., Ctrl-V, Return */
             if (!base_url)
                 break;
@@ -1791,6 +1940,7 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
             out->r[0] = PROGINFO; return NULL;
         }
         if (b[7] == (int)0x80000002) { mini_created++; mini_nicons = b[21]; out->r[0] = MINI; return NULL; }
+        if (b[7] == (int)0x80000000) { child_created++; child_btype = (b[15] >> 12) & 15; out->r[0] = CHILD; return NULL; }
         if ((b[7] & ~0x10) == (int)0x87000002) {                          /* Open address */
             url_autoredraw = (b[7] & 0x10) != 0;                          /* (not drawn by Reel: the video went into it) */
             url_created++; url_nicons = b[21];
@@ -1811,6 +1961,14 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
             for (int i = 0; i < 4; i++) mini_box[in->r[1]][i] = in->r[2 + i];
         return NULL;
     case 0x400C5:                                                         /* OpenWindow */
+        if (b[0] == CHILD) {                                              /* nested in its parent ("TASK", r3) */
+            if (in->r[2] != 0x4B534154 || (in->r[3] != WIN && in->r[3] != MINI))
+                child_unnested++;
+            child_parent = in->r[3];
+            child_open = 1;
+            memcpy(st(CHILD), b, 32);
+            return NULL;
+        }
         memcpy(st(b[0]), b, 32);
         st(b[0])[5] = st(b[0])[6] = 0;
         if (b[0] == WIN) { win_open = 1; opened_w = b[3] - b[1]; opened_h = b[4] - b[2]; }
@@ -1831,10 +1989,11 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
             return NULL;
         }
         memcpy(b + 1, st(b[0]) + 1, 28);
-        b[8] = (b[0] == WIN && win_open) || (b[0] == MINI && mini_open) || (b[0] == FULL && full_open) ||
+        b[8] = (b[0] == CHILD && child_open) || (b[0] == WIN && win_open) || (b[0] == MINI && mini_open) || (b[0] == FULL && full_open) ||
                (b[0] == INFO && info_open) || (b[0] == URLW && url_open) ? 1 << 16 : 0;
         return NULL;
     case 0x400C6:                                                         /* CloseWindow */
+        if (b[0] == CHILD) { child_open = 0; return NULL; }
         if (b[0] == WIN) win_open = 0; else if (b[0] == INFO) info_open = 0; else if (b[0] == MINI) mini_open = 0;
         else if (b[0] == URLW) url_open = 0; else full_open = 0;
         return NULL;
@@ -1992,6 +2151,8 @@ int main(int argc, char **argv)
     clip1 = argv[1];
 #ifdef REEL_EGL
     fake_scr_w = SCR_W; fake_scr_h = SCR_H;
+    fake_gpu = 1;                       /* (GPU presentation: off until chosen) */
+    fake_gpu_size = gpu_size;
 #endif
     clip2 = argv[2];
     clip3 = argc > 3 ? argv[3] : NULL;

@@ -6,7 +6,8 @@
 #   ffegl (ffegl/): reelcore's pictures into EGL surfaces and GL textures
 #     -> $STAGE/lib/libffegl.a, $STAGE/include/ffegl.h
 #   $STAGE/bin/reel      !Reel: reelcore only, no Mesa
-#   $STAGE/bin/reelegl   !ReelEGL: reelcore + ffegl (surfaces only)
+#   $STAGE/bin/reelegl   !ReelEGL: reelcore + ffegl (surfaces, and OpenGL ES 2 for GPU
+#                        presentation), a mixed program: EGL and OpenGL from !MesaLibs
 #   $STAGE/bin/videowin, videocube   the EGL examples: reelcore + ffegl
 #   $STAGE/bin/fffront   !FFmpeg5's icon bar front end (!RunImage)
 set -euo pipefail
@@ -27,9 +28,10 @@ HB="$HB $([ -f "$STAGE/lib/libvcdec.a" ] && grep -q vcdec_close_all "$STAGE/incl
 $CC $HB -c "$TOP/reelcore/reelcore.c" -o "$O/reelcore.o"
 $CC -c "$TOP/ffegl/ffegl.c" -o "$O/ffegl.o"
 $CC -DFFEGL_NO_TEXTURE -c "$TOP/ffegl/ffegl.c" -o "$O/ffegl_notex.o"
+$CC -I$DEVKIT/include -c "$TOP/ffegl/ffegl_video.c" -o "$O/ffegl_video.o"
 rm -f "$STAGE/lib/libreelcore.a" "$STAGE/lib/libffegl.a"
 ${CROSS}ar rcs "$STAGE/lib/libreelcore.a" "$O/reelcore.o"
-${CROSS}ar rcs "$STAGE/lib/libffegl.a" "$O/ffegl.o"
+${CROSS}ar rcs "$STAGE/lib/libffegl.a" "$O/ffegl.o" "$O/ffegl_video.o"
 cp "$TOP/reelcore/reelcore.h" "$TOP/ffegl/ffegl.h" "$STAGE/include/"
 
 # the EGL examples
@@ -43,9 +45,19 @@ $CC -o "$STAGE/bin/reel" "$TOP/player/reel.c" "$TOP/player/sources.c" "$O/reelco
   -L$STAGE/lib $FF -lm
 
 # !ReelEGL: the same player drawing through riscos-mesa's EGL (ffegl's
-# surfaces, no GL textures)
-$CC -DREEL_EGL -o "$STAGE/bin/reelegl" "$TOP/player/reel.c" "$TOP/player/sources.c" "$O/ffegl_notex.o" "$O/reelcore.o" -static \
-  -L$STAGE/lib $FF -lEGL -lOSMesa -lstdc++ -lm
+# surfaces, and ffegl_video's OpenGL ES 2 for GPU presentation). A mixed
+# program (riscos-mesa's docs/porting/mixed.md): UnixLib, FFmpeg and SDL
+# (sound) linked in, EGL, OpenGL and the GPU library loaded from !MesaLibs
+# (so its GPU driver is !MesaLibs's: RISC3D decides whether it's used).
+# The devkit's shared libraries are found first (the stage has static
+# copies of EGL and OpenGL for FFmpeg's egl output); SDL (sound) and zlib
+# are the stage's own, static, by name.
+STUBS=$(${CROSS}gcc -print-file-name=mixed-stubs)
+FF_STATIC=${FF/-lz/$STAGE/lib/libz.a}
+FF_STATIC=${FF_STATIC/-lSDL2/$STAGE/lib/libSDL2.a}
+$CC -DREEL_EGL -I$DEVKIT/include -o "$STAGE/bin/reelegl" "$TOP/player/reel.c" "$TOP/player/sources.c" \
+  "$O/ffegl_notex.o" "$O/ffegl_video.o" "$O/reelcore.o" \
+  -rdynamic -Wl,-rpath-link=$STUBS -L$DEVKIT/lib/shared -L$STAGE/lib $FF_STATIC -lEGL -lOSMesa -lMesaGPU -lm
 
 # !FFmpeg5's icon bar front end (frontend/fffront.c)
 $CC -o "$STAGE/bin/fffront" "$TOP/frontend/fffront.c" "$TOP/frontend/convert.c" -static

@@ -77,6 +77,7 @@
 #include <EGL/eglext.h>
 #include <EGL/eglext_riscos.h>
 #include "ffegl.h"                      /* ffegl_draw_surface: reelcore's pictures into EGL */
+#include "libavutil/error.h"            /* (AVERROR: ffegl_video_draw) */
 const char *const __dynamic_da_name = "ReelEGL Heap";
 #else
 const char *const __dynamic_da_name = "Reel Heap";
@@ -858,6 +859,344 @@ static void surf_make(int w, int h, int full)
     S.surf_full = full;
     S.surf_scale = sc;
 }
+
+/* ---- GPU presentation (ReelEGL) -------------------------------------------
+
+   "GPU presentation" on the window menu (off by default, in Choices): where
+   riscos-mesa reaches a GPU through RISC3D (a Pi 4 with !RISC3D, natively),
+   each picture is drawn with OpenGL ES 2 (ffegl_video_draw: its Y, Cb and
+   Cr planes uploaded as textures, turned into RGB and scaled by the GPU)
+   into a window surface the GPU shows itself (riscos-mesa's GPU present,
+   V3DRender's PRESENT) at eglSwapBuffers. Nothing of the picture is
+   converted or scaled by the processor, and unlike the overlay it stays
+   under menus and other windows.
+
+   riscos-mesa presents visible-area surfaces only, so the picture gets its
+   own window: a child of the player's window (nested, RISC OS 5's Wimp)
+   over the picture area, without furniture, which moves with it; clicks
+   on it count as clicks on the picture. Full screen, the surface is on the
+   full screen window itself. While it's on, the overlay isn't used.
+
+   Drawing falls back to the usual way (the work area surface, the
+   overlay), with no error box, when there's no GPU through RISC3D, a
+   context or surface can't be had, the shaders don't compile, a frame
+   can't be drawn, or the GPU doesn't show the window itself after a few
+   frames (frames read back and plotted would be slower than before); the
+   log says why. Switching it on again tries again. */
+
+#ifndef EGL_PRESENT_RISCOS
+#define EGL_PRESENT_RISCOS 0x3FFD
+#endif
+#define GP_CHECK_SWAPS 3                /* swaps before asking whether the GPU itself shows them */
+
+static struct {
+    int want;                           /* the choice (menu, Choices) */
+    int avail;                          /* -1 not looked yet, 0 no GPU through RISC3D, 1 yes */
+    int failed;                         /* given up on (gp_fail) until switched on again */
+    EGLConfig cfg;                      /* an OpenGL ES 2 window config */
+    EGLContext ctx;
+    EGLSurface surf;
+    int surf_win;                       /* the window it's on: the child, or the full screen window */
+    int child, child_btype;             /* the picture's own window, and its button type */
+    int child_open;
+    int placed[5];                      /* parent, x0, y0, x1, y1 it was last opened at */
+    FFEGLVideo *vid;
+    unsigned swaps, drawn;
+    int presented;                      /* the GPU itself shows the frames (EGL_PRESENT_RISCOS) */
+} gp = { .avail = -1, .ctx = EGL_NO_CONTEXT, .surf = EGL_NO_SURFACE };
+
+static void window_state(int w, int *block);
+static void force_redraw(int w, int x0, int y0, int x1, int y1);
+
+/* Is there a GPU through RISC3D (riscos-mesa 20.3.5-19's EGL_RISCOS_renderer,
+   "RISC3D" in EGL_VERSION) and an OpenGL ES 2 window config? Once. */
+static int gp_available(void)
+{
+    static const EGLint attr[] = {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
+    const char *ext, *ver;
+    EGLint n = 0;
+    if (gp.avail >= 0)
+        return gp.avail;
+    gp.avail = 0;
+    if (egl_init() < 0)
+        return 0;
+    ext = eglQueryString(S.dpy, EGL_EXTENSIONS);
+    ver = eglQueryString(S.dpy, EGL_VERSION);
+    if (!ext || !strstr(ext, "EGL_RISCOS_renderer") || !ver || !strstr(ver, "RISC3D"))
+        lg("GPU presentation: no GPU through RISC3D (EGL %s)", ver ? ver : "?");
+    else if (!eglChooseConfig(S.dpy, attr, &gp.cfg, 1, &n) || n < 1)
+        lg("GPU presentation: no OpenGL ES 2 window config (0x%x)", eglGetError());
+    else
+        gp.avail = 1;
+    return gp.avail;
+}
+
+/* Wanted, and not given up on: the picture goes to the GPU */
+static int gp_wanted(void)
+{
+    return gp.want && !gp.failed && gp_available();
+}
+
+static void gp_child_close(void)
+{
+    _kernel_swi_regs r;
+    if (gp.child && gp.child_open) {
+        r.r[1] = (intptr_t)&gp.child;
+        swi(Wimp_CloseWindow, &r);
+    }
+    gp.child_open = 0;
+    memset(gp.placed, 0, sizeof(gp.placed));
+}
+
+/* The picture's own window: no furniture, black, clicks as the parent
+   takes them on its picture (button type btype) */
+static int gp_child_make(int btype)
+{
+    struct {
+        box_t vis;
+        int sx, sy, behind, flags;
+        unsigned char tfg, tbg, wfg, wbg, sofg, sibg, tfocus, xflags;
+        box_t ext;
+        int tflags, wbutton, sprites;
+        short minw, minh;
+        int title[3];
+        int nicons;
+    } w;
+    _kernel_swi_regs r;
+    if (gp.child && gp.child_btype == btype)
+        return 0;
+    if (gp.child) {
+        gp_child_close();
+        r.r[1] = (intptr_t)&gp.child;
+        swi(Wimp_DeleteWindow, &r);
+        gp.child = 0;
+    }
+    memset(&w, 0, sizeof(w));
+    w.vis.x1 = 64; w.vis.y1 = 64;
+    w.behind = -1;
+    w.flags = (int)0x80000000u;         /* new format; no furniture */
+    w.tfg = 0xFF;                       /* no title */
+    w.wfg = 7; w.wbg = 7;               /* black until the first frame */
+    w.sofg = 3; w.sibg = 1; w.tfocus = 12;
+    w.ext.x0 = 0; w.ext.y0 = -8192; w.ext.x1 = 8192; w.ext.y1 = 0;
+    w.wbutton = btype << 12;
+    w.sprites = 1;
+    r.r[1] = (intptr_t)&w;
+    if (swi(Wimp_CreateWindow, &r))
+        return -1;
+    gp.child = r.r[0];
+    gp.child_btype = btype;
+    return 0;
+}
+
+/* Opens the child over the picture area of S.win (nested: it moves with
+   its parent), or closes it when it isn't wanted there. After the parent
+   is opened or moved by us. */
+static void gp_place_child(void)
+{
+    int st[9], b[9], want[5];
+    _kernel_swi_regs r;
+    if (gp.surf == EGL_NO_SURFACE || gp.surf_win != gp.child || S.fullscreen || !S.win) {
+        gp_child_close();
+        return;
+    }
+    window_state(S.win, st);
+    want[0] = S.win;
+    want[1] = st[1]; want[3] = st[3]; want[4] = st[4];
+    want[2] = st[4] - (S.vis_h - CH);   /* (the controls row below it stays the parent's) */
+    if (want[2] >= want[4] || !(st[8] & (1 << 16))) {   /* (no picture area, or the parent isn't open) */
+        gp_child_close();
+        return;
+    }
+    if (gp.child_open && !memcmp(want, gp.placed, sizeof(want)))
+        return;
+    b[0] = gp.child;
+    b[1] = want[1]; b[2] = want[2]; b[3] = want[3]; b[4] = want[4];
+    b[5] = 0; b[6] = 0; b[7] = -1;
+    r.r[1] = (intptr_t)b;
+    r.r[2] = 0x4B534154;                /* "TASK": nested, in r3 */
+    r.r[3] = S.win;
+    r.r[4] = 0;                         /* every edge linked to the parent's work area */
+    if (swi(Wimp_OpenWindow, &r)) {
+        lg("GPU presentation: the picture's window can't be opened in the player's");
+        return;
+    }
+    gp.child_open = 1;
+    memcpy(gp.placed, want, sizeof(want));
+}
+
+static void gp_surf_free(void)
+{
+    if (gp.surf != EGL_NO_SURFACE) {
+        if (gp.vid && eglMakeCurrent(S.dpy, gp.surf, gp.surf, gp.ctx))
+            ffegl_video_free(gp.vid);    /* (its textures and program, with the context current) */
+        gp.vid = NULL;
+        eglMakeCurrent(S.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(S.dpy, gp.surf);
+        gp.surf = EGL_NO_SURFACE;
+    }
+    if (gp.ctx != EGL_NO_CONTEXT) {
+        eglDestroyContext(S.dpy, gp.ctx);
+        gp.ctx = EGL_NO_CONTEXT;
+    }
+    gp.surf_win = 0;
+    gp.swaps = 0;
+    gp.presented = 0;
+    gp_child_close();
+}
+
+/* Given up on: drawn the usual way from now until switched on again */
+static void gp_fail(const char *why)
+{
+    lg("GPU presentation: %s; drawing the usual way", why);
+    gp.failed = 1;
+    gp_surf_free();
+}
+
+/* The surface for the picture: on the child window, or full screen on the
+   full screen window; the context and shaders the first time. 0, or -1
+   (gp_fail: the caller makes the usual surface). */
+static int gp_surf_make(int full)
+{
+    static const EGLint cattr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    EGLint attr[3] = { EGL_NONE, 0, EGL_NONE };
+    int win, sc = full ? 1 : S.wscale > 1 ? S.wscale : 1;
+    if (!full && gp_child_make(mini ? 10 : 3) < 0) {
+        gp_fail("the picture's window can't be made");
+        return -1;
+    }
+    win = full ? S.full : gp.child;
+    if (gp.surf != EGL_NO_SURFACE && gp.surf_win == win) {
+        if (!full)
+            gp_place_child();
+        return 0;
+    }
+    if (gp.surf != EGL_NO_SURFACE) {    /* another window: a surface for it */
+        if (gp.vid && eglMakeCurrent(S.dpy, gp.surf, gp.surf, gp.ctx))
+            ffegl_video_free(gp.vid);
+        gp.vid = NULL;
+        eglMakeCurrent(S.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(S.dpy, gp.surf);
+        gp.surf = EGL_NO_SURFACE;
+        gp_child_close();
+    }
+    if (sc > 1) {                       /* (180 dpi desktop: each pixel 2x2, as the work area surface) */
+        attr[0] = EGL_WINDOW_SCALE_RISCOS;
+        attr[1] = sc;
+    }
+    gp.surf_win = win;
+    gp.surf = eglCreateWindowSurface(S.dpy, gp.cfg, (EGLNativeWindowType)(intptr_t)win, attr);
+    if (gp.surf == EGL_NO_SURFACE) {
+        char why[64];
+        snprintf(why, sizeof(why), "no window surface (0x%x)", eglGetError());
+        gp_fail(why);
+        return -1;
+    }
+    if (!full)
+        gp_place_child();
+    if (gp.ctx == EGL_NO_CONTEXT) {
+        eglBindAPI(EGL_OPENGL_ES_API);
+        gp.ctx = eglCreateContext(S.dpy, gp.cfg, EGL_NO_CONTEXT, cattr);
+    }
+    if (gp.ctx == EGL_NO_CONTEXT || !eglMakeCurrent(S.dpy, gp.surf, gp.surf, gp.ctx)) {
+        char why[64];
+        snprintf(why, sizeof(why), "no OpenGL ES 2 context (0x%x)", eglGetError());
+        gp_fail(why);
+        return -1;
+    }
+    if (!(gp.vid = ffegl_video_new())) {
+        gp_fail("the picture's shaders didn't compile");
+        return -1;
+    }
+    eglSwapInterval(S.dpy, full && !S.vsync ? 0 : 1);
+    gp.swaps = 0;
+    gp.presented = 0;
+    lg("GPU presentation: surface on %s window &%x%s", full ? "the full screen" : "the picture's", win,
+       sc > 1 ? ", each pixel shown 2x2 (180 dpi desktop)" : "");
+    return 0;
+}
+
+/* The current picture drawn into the GPU's surface (not yet shown). 0, or
+   -1 (no picture yet, or gp_fail). */
+static int gp_draw(void)
+{
+    EGLint w = 0, h = 0;
+    int e;
+    if (gp.surf == EGL_NO_SURFACE || !S.v || !eglMakeCurrent(S.dpy, gp.surf, gp.surf, gp.ctx))
+        return -1;
+    eglQuerySurface(S.dpy, gp.surf, EGL_WIDTH, &w);
+    eglQuerySurface(S.dpy, gp.surf, EGL_HEIGHT, &h);
+    e = ffegl_video_draw(gp.vid, S.v, w, h, pic_flags_of[S.pic_mode]);
+    if (e == AVERROR(EAGAIN))
+        return -1;
+    if (e < 0) {
+        gp_fail("a picture couldn't be drawn");
+        return -1;
+    }
+    return 0;
+}
+
+/* Shows what gp_draw drew; after the first few, checks the GPU itself
+   shows the window (else frames are read back and plotted: slower than
+   drawing them the usual way) */
+static void gp_swap(void)
+{
+    EGLint pres = EGL_FALSE, w = 0, h = 0;
+    eglSwapBuffers(S.dpy, gp.surf);
+    S.have_frame = 1;
+    gp.drawn++;
+    if (++gp.swaps == GP_CHECK_SWAPS) {
+        eglQuerySurface(S.dpy, gp.surf, EGL_PRESENT_RISCOS, &pres);
+        if (pres != EGL_TRUE)
+            gp_fail("the GPU doesn't show this window itself (frames would be read back and plotted)");
+        else {
+            gp.presented = 1;
+            eglQuerySurface(S.dpy, gp.surf, EGL_WIDTH, &w);
+            eglQuerySurface(S.dpy, gp.surf, EGL_HEIGHT, &h);
+            lg("GPU presentation: the GPU shows the picture (%dx%d surface)", (int)w, (int)h);
+        }
+    }
+}
+
+/* A new picture: 1 if it's left waiting for the refresh (Vsync: not swapped
+   while the swap would wait, so the decoding goes on meanwhile; swapped
+   anyway after 50 ms), else 0 */
+static int gp_show(void)
+{
+    if (S.vsync && !reelcore_paused(S.v)) {
+        if (!spw.ready) {
+            spw.ready = 1;
+            spw.cs = now_cs();
+        }
+        if (!spw.now && now_cs() - spw.cs < 5 && eglSwapWouldWaitRISCOS(S.dpy, gp.surf))
+            return 1;
+    }
+    spw.ready = 0;
+    if (gp_draw() == 0)
+        gp_swap();
+    return 0;
+}
+
+/* A redraw of the picture's window (or full screen): EGL shows the last
+   frame again; black where there's none */
+static void gp_redraw(int *block)
+{
+    _kernel_swi_regs r;
+    int more;
+    if (S.have_frame && eglRedrawWindowRISCOS(S.dpy, block))
+        return;
+    r.r[1] = (intptr_t)block;
+    if (swi(Wimp_RedrawWindow, &r))
+        return;
+    for (more = r.r[0]; more; more = swi(Wimp_GetRectangle, &r) ? 0 : r.r[0]) {
+        r.r[0] = 7 | 128;               /* background black, and clear the rectangle */
+        swi(Wimp_SetColour, &r);
+        swi(0x100 + 16, &r);            /* OS_WriteI + 16: CLG */
+        r.r[1] = (intptr_t)block;
+    }
+}
 #endif
 
 /* ---- the picture: whichever way it's drawn ---------------------------- */
@@ -865,6 +1204,7 @@ static void surf_make(int w, int h, int full)
 static void pic_free(void)
 {
 #ifdef REEL_EGL
+    gp_surf_free();
     surf_free();
 #else
     sprite_free();
@@ -875,6 +1215,12 @@ static void pic_free(void)
 static void pic_make(int w, int h, int full)
 {
 #ifdef REEL_EGL
+    if (gp_wanted()) {
+        surf_free();                    /* (one or the other) */
+        if (gp_surf_make(full) == 0)
+            return;
+    } else
+        gp_surf_free();
     surf_make(w, h, full);
 #else
     (void)full;
@@ -882,11 +1228,35 @@ static void pic_make(int w, int h, int full)
 #endif
 }
 
+#ifdef REEL_EGL
+/* The picture's surface made again for what's wanted now (GPU
+   presentation switched, or given up on), its window redrawn */
+static void pic_remake(void)
+{
+    if (S.fullscreen)
+        pic_make(S.scr_w >> S.xeig, S.scr_h >> S.yeig, 1);
+    else if (S.win)
+        pic_make(S.vis_w >> S.xeig, (S.vis_h - CH) >> S.yeig, 0);
+    if (S.fullscreen ? S.full : S.win)
+        force_redraw(S.fullscreen ? S.full : S.win, 0, -8192, 8192, 0);
+}
+#endif
+
 /* Converts the current frame again (after a resize or a mode change); the
    EGL build also shows it (eglSwapBuffers). */
 static void pic_refresh(void)
 {
 #ifdef REEL_EGL
+    if (gp.surf != EGL_NO_SURFACE) {
+        spw.ready = 0;
+        if (S.v && gp_draw() == 0) {
+            gp_swap();
+            S.ov_pending = 0;
+        }
+        if (gp.surf != EGL_NO_SURFACE)
+            return;
+        pic_remake();                   /* (given up on: the usual way from here) */
+    }
     if (!S.v || S.surf == EGL_NO_SURFACE)
         return;
     spw.ready = 0;
@@ -1162,6 +1532,9 @@ static void open_window_at(int x0, int y1, int vw, int vh)
     layout(vw, vh);
     r.r[1] = (intptr_t)b;
     swi(Wimp_OpenWindow, &r);
+#ifdef REEL_EGL
+    gp_place_child();                   /* (the picture's own window, over its new place) */
+#endif
 }
 
 /* ---- controls ------------------------------------------------------------ */
@@ -1278,6 +1651,10 @@ static const char *ov_off_reason(void)
     const char *e = getenv("EGL$Overlay");
     if (!S.hw_accel)
         return "hardware acceleration off";
+#ifdef REEL_EGL
+    if (gp.surf != EGL_NO_SURFACE)
+        return "GPU presentation in use";
+#endif
     if (getenv(APP "$NoOverlay"))
         return APP "$NoOverlay set";
     if (e && (!strcasecmp(e, "off") || !strcasecmp(e, "no") || !strcmp(e, "0")))
@@ -1639,6 +2016,16 @@ static void draw_rects(int w, int *b, int more, int update)
 static void redraw(int *block)
 {
     _kernel_swi_regs r;
+#ifdef REEL_EGL
+    if (gp.surf != EGL_NO_SURFACE && block[0] == gp.surf_win) {
+        gp_redraw(block);               /* the picture's window, or full screen, on the GPU */
+        return;
+    }
+    if (gp.child && block[0] == gp.child) {
+        gp_redraw(block);               /* (no surface on it now: black) */
+        return;
+    }
+#endif
     r.r[1] = (intptr_t)block;
     if (swi(Wimp_RedrawWindow, &r))
         return;
@@ -1684,6 +2071,12 @@ static void show_frame(void)
 static int show_frame_now(void)
 {
 #ifdef REEL_EGL
+    if (gp.surf != EGL_NO_SURFACE) {
+        int wait = gp_show();
+        if (gp.surf != EGL_NO_SURFACE)
+            return wait;
+        pic_remake();                   /* (given up on: the usual way from here) */
+    }
     if (S.fullscreen && S.vsync && !reelcore_paused(S.v) && S.surf != EGL_NO_SURFACE) {
         /* Full screen, Vsync: the swap plots the picture just after the
            vsync, waiting for it (up to a whole refresh, on the only core).
@@ -1909,6 +2302,9 @@ static void choices_save(void)
             "hardware_acceleration %d\nfull_screen_at_start %d\nsubtitle_charset %s\n",
             APP, S.vol, S.ontop, S.mini_w, S.mini_right, S.mini_bottom, deint_names[S.deint_i], S.hw_accel, S.full_start,
             cs_keys[S.sub_cs]);
+#ifdef REEL_EGL
+    fprintf(f, "gpu_presentation %d\n", gp.want);
+#endif
     if (ftype_n >= 0) {                 /* double-clicks: when, and which types */
         fprintf(f, "open_mode %s\nopen_data %d\nopen_types", open_names[open_mode], open_data);
         for (int i = 0; i < ftype_n; i++)
@@ -1941,6 +2337,10 @@ static void choices_load(void)
                 S.vol = vol;
             else if (sscanf(line, "hardware_acceleration %d", &n) == 1)
                 S.hw_accel = n != 0;
+#ifdef REEL_EGL
+            else if (sscanf(line, "gpu_presentation %d", &n) == 1)
+                gp.want = n != 0;
+#endif
             else if (sscanf(line, "full_screen_at_start %d", &n) == 1)
                 S.full_start = n != 0;
             else if (!strncmp(line, "subtitle_charset ", 17)) {
@@ -3071,6 +3471,7 @@ static void info_stats(void)
         snprintf(r[8].value, sizeof(r[8].value), "%.1f ms a picture (%s%s%s)",
                  (S.draw_cs - info_prev_draw_cs) * 10.0 / draws,
 #ifdef REEL_EGL
+                 gp.surf != EGL_NO_SURFACE ? (gp.presented ? "OpenGL ES 2, shown by the GPU" : "OpenGL ES 2") :
                  S.fullscreen ? (!S.vsync ? "EGL screen surface, direct" : "EGL screen surface, vsync")
                               : "EGL work area surface, with converting"
 #else
@@ -3511,7 +3912,7 @@ static void panel_update(int sample)
     snprintf(val[i], sizeof(val[i]), "%dx%d@%.3g / %s", fw, fh, st.fps,
              ov.shown ? "hardware overlay" :
 #ifdef REEL_EGL
-             "EGL surface"
+             gp.surf != EGL_NO_SURFACE ? "GPU (OpenGL ES 2)" : "EGL surface"
 #else
              "sprite"
 #endif
@@ -3812,7 +4213,11 @@ static int menu_is_bar;                 /* the open menu: 1 icon bar, 0 window *
 static int menu_x, menu_y;
 
 /* The window menu */
-enum { WM_INFO, WM_STATS, WM_FULL, WM_MINI, WM_ONTOP, WM_SIZE, WM_PIC, WM_DEINT, WM_SPEED, WM_TRACK, WM_SUBS, WM_CHAP, WM_LIST, WM_AB, WM_LOOP, WM_FAST, WM_VSYNC, WM_HWACCEL, WM_CLOSE, WM_N };
+enum { WM_INFO, WM_STATS, WM_FULL, WM_MINI, WM_ONTOP, WM_SIZE, WM_PIC, WM_DEINT, WM_SPEED, WM_TRACK, WM_SUBS, WM_CHAP, WM_LIST, WM_AB, WM_LOOP, WM_FAST, WM_VSYNC, WM_HWACCEL,
+#ifdef REEL_EGL
+       WM_GPU,
+#endif
+       WM_CLOSE, WM_N };
 
 static void menu_start(menu_t *m, const char *title)
 {
@@ -4235,10 +4640,19 @@ static void menu_open(int bar, int x, int y)
         /* shaded when there's no VideoOverlay module to use */
         menu_add(&menu, 0, &n, ov.shown ? "Hardware acceleration (in use)" : "Hardware acceleration",
                  S.hw_accel, NULL, !ov_available());
+#ifdef REEL_EGL
+        /* shaded when riscos-mesa has no GPU through RISC3D */
+        menu_add(&menu, 0, &n, gp.presented ? "GPU presentation (in use)" : "GPU presentation", gp.want, NULL,
+                 !gp_available());
+#endif
         menu_add(&menu, 0, &n, "Close", 0, NULL, 0);
         menu.item[WM_ONTOP].flags |= 2;             /* dotted lines between the groups */
         menu.item[WM_LIST].flags |= 2;
+#ifdef REEL_EGL
+        menu.item[WM_GPU].flags |= 2;
+#else
         menu.item[WM_HWACCEL].flags |= 2;
+#endif
         x -= 64;
     }
     menu_end(&menu, n);
@@ -4635,6 +5049,22 @@ static void menu_select(const int *sel)
             ov.failed = 0;                      /* (on again: try again) */
             choices_save();
             break;
+#ifdef REEL_EGL
+        case WM_GPU:
+            gp.want = !gp.want;
+            gp.failed = 0;                      /* (on again: try again) */
+            lg("GPU presentation %s", gp.want ? "on" : "off");
+            if (S.v) {
+                if (gp.want) {
+                    ov_hide();
+                    ov_destroy();
+                }
+                pic_remake();
+                pic_refresh();
+            }
+            choices_save();
+            break;
+#endif
         case WM_CLOSE: close_video(); return;
         }
     }
@@ -5139,7 +5569,11 @@ int reel_main(int argc, char **argv)
     /* the worker cores (Multicore's MWC), for software decoders' threads:
        before anything makes a thread; APP$NoMWC to compare without */
     if (!getenv(APP "$NoMWC"))
+#ifdef REEL_EGL
+        reelcore_use_cores_decoding();  /* (only the decoding's threads: riscos-mesa's GPU library has its own) */
+#else
         reelcore_use_cores();
+#endif
     if (getenv(APP "$Converters"))      /* (the HEVC block's converters: 0-3) */
         reelcore_set_hevc_converters(atoi(getenv(APP "$Converters")));
     memset(&S, 0, sizeof(S));
@@ -5265,6 +5699,10 @@ int reel_main(int argc, char **argv)
                 layout(block[3] - block[1], block[4] - block[2]);
             r.r[1] = (intptr_t)block;
             swi(Wimp_OpenWindow, &r);
+#ifdef REEL_EGL
+            if (block[0] == S.win)
+                gp_place_child();                          /* (it moves with its parent; resized, it's opened anew) */
+#endif
             if (resized) {
                 pic_refresh();                             /* the picture at its new size */
                 force_redraw(S.win, 0, -8192, 8192, 0);
@@ -5282,6 +5720,12 @@ int reel_main(int argc, char **argv)
                 url_close();
             break;
         case 6:                                            /* Mouse_Click */
+#ifdef REEL_EGL
+            if (gp.child && block[3] == gp.child) {    /* the picture's own window: a click on the picture */
+                block[3] = S.win;
+                block[4] = -1;
+            }
+#endif
             if (block[3] == -2) {
                 if (block[2] & 2)
                     menu_open(1, block[0], 0);

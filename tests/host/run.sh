@@ -459,7 +459,7 @@ echo "== reel_ssb_test, video read 1 s ahead of the sound (the trailer's freeze)
 # ReelEGL: the same player drawing through (fake) EGL surfaces
 $CC -DFFEGL_NO_TEXTURE -I$HERE/fake -I$S/include -I$TOP/reelcore -I$TOP/ffegl -c "$TOP/ffegl/ffegl.c" -o "$O/ffegl_notex.o"
 $CC -DREEL_EGL -DREEL_TEST -DREEL_NO_MAIN -I$HERE/fake -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -c "$TOP/player/reel.c" -o "$O/reelegl.o"
-$CC -DFAKE_EGL_ONLY -I$HERE/fake -c "$HERE/fake_riscos.c" -o "$O/fake_egl_only.o"
+$CC -DFAKE_EGL_ONLY -I$HERE/fake -I$S/include -I$TOP/reelcore -I$TOP/ffegl -c "$HERE/fake_riscos.c" -o "$O/fake_egl_only.o"
 $CC -DREEL_EGL -I$HERE/fake -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -I$HERE -c "$HERE/reel_test.c" -o "$O/reelegl_test.o"
 arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=fflush -o "$O/reelegl_test" "$O/reelegl_test.o" "$O/reelegl.o" "$O/sources.o" \
   "$O/reelcore.o" "$O/ffegl_notex.o" "$O/fake_sdl_only.o" "$O/fake_egl_only.o" $LIBS 2>/dev/null
@@ -467,7 +467,9 @@ echo "== reelegl_test (the EGL build of the player, scripted desktop, fake EGL)"
 rm -f "$O/reelegl.log"
 env 'ReelEGL$Log'="$O/reelegl.log" "$TOP/tests/qemu/aligntrap.sh" "$O/reelegl_test" "$SAMPLES/long_h264_aac_322_184.mp4" "$SAMPLES/h264_aac_640_360.mp4" "$SAMPLES/twoaudio_h264_aac_322_184.mp4" 2>&1 |
   grep -v "swscaler\|reelcore: \|ffegl: " || bad=1
-for want in "ReelEGL log" "EGL surface .*work area" "EGL surface .*screen" "SDL audio driver"; do
+for want in "ReelEGL log" "EGL surface .*work area" "EGL surface .*screen" "SDL audio driver" \
+            "GPU presentation: surface on the picture's window" "GPU presentation: surface on the full screen window" \
+            "GPU presentation: the GPU shows the picture" "GPU presentation: the GPU doesn't show this window itself"; do
   grep -q "$want" "$O/reelegl.log" || { echo "  the log has no \"$want\""; bad=1; }
 done
 kill $NS1 $NS2 2>/dev/null

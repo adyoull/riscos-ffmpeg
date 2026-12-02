@@ -5,6 +5,39 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **ReelEGL: GPU presentation** (the window menu, off at first, kept in
+  Choices). Where riscos-mesa reaches a GPU through RISC3D (a Pi 4 with
+  !RISC3D), each picture is drawn with OpenGL ES 2 into a window surface
+  the GPU shows itself (riscos-mesa's GPU present): the frame's Y, Cb and
+  Cr planes uploaded as textures, turned into RGB (BT.601/709, video or
+  full range) and scaled by a shader. Nothing of the picture is converted
+  or scaled by the processor, and it stays under menus and other windows.
+  riscos-mesa presents visible-area surfaces only, so the picture gets a
+  window of its own, nested in the player's over the picture area (clicks
+  on it are clicks on the picture); full screen uses the full screen
+  window. The overlay isn't used meanwhile. If there's no GPU, anything
+  fails, or the GPU doesn't show the window itself after 3 frames, ReelEGL
+  draws the usual way and the log says why. Media info and the stats
+  panel say which.
+  - **ffegl_video** (new, in libffegl): `ffegl_video_new`,
+    `ffegl_video_draw`, `ffegl_video_free`, `ffegl_video_coeffs`.
+    `tests/host/mesa/mesa_gles2_test` draws with riscos-mesa's own libEGL
+    and libOSMesa (software OpenGL ES 2) and compares every pixel with a
+    model of the shader (within 3), the bars, and swscale's picture
+    (mean difference under 4); the colour matrices against known
+    colours. Mutation-checked (Cb/Cr swapped, picture upside down,
+    601/709 swapped, range, bars).
+  - **ReelEGL is now a mixed program:** EGL, OpenGL and the GPU library
+    come from !MesaLibs (20.3.5-26 or later) through !SharedLibs's so/2
+    loader, so it uses the GPU driver of the !MesaLibs installed, and is
+    an ELF file (`ReelEGL,e1f`, run by !Run). Its decoding threads alone
+    go to the worker cores (`reelcore_use_cores_decoding`).
+  - riscos-mesa's devkit 20.3.5-26 (was -24).
+  - `reelegl_test`: the picture's window nested over the picture area,
+    pictures drawn with the GPU's context current at its size, clicks
+    pause, redraws (window and full screen) are EGL's, full screen and
+    back, drawn the usual way when the GPU doesn't show it, switched off
+    and saved. Mutation-checked.
 - **The HEVC block's frames kept for reuse** (Multicore's mwc4 results:
   4K HEVC about 10 pictures a second, and 1,500 to 5,700
   `Service_PagesUnsafe` a second on the HEVC path, with or without MWC).

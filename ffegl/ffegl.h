@@ -64,6 +64,33 @@ int ffegl_draw_surface(ReelCore *v, EGLDisplay dpy, EGLSurface surf,
    fine). (Not in a build with FFEGL_NO_TEXTURE.) */
 int ffegl_texture(ReelCore *v, unsigned int tex, unsigned int *tex_out);
 
+/* (ffegl_video.c: OpenGL ES 2, linked separately) Draws the current frame
+   with OpenGL ES 2 into the current context's surface, sw x sh pixels,
+   placed as reelcore_draw_pixels places it (flags: REELCORE_STRETCH,
+   REELCORE_NO_BORDERS; else the bars black). The frame's Y, Cb and Cr
+   planes are uploaded as three GL_LUMINANCE textures, and a fragment
+   shader turns them into RGB (BT.601 or 709, video or full range, as the
+   frame says) and scales them: on a GPU the processor only copies the
+   planes (halved first when the frame is over HD and shown at half its
+   size or less). Subtitles and the stats panel are in the planes, as for
+   an overlay. For a window the GPU shows itself (riscos-mesa's GPU
+   present), nothing else is done to a frame on its way to the screen.
+
+   ffegl_video_new compiles the shaders: call it with an OpenGL ES 2
+   context current (NULL if they don't compile or link, or no memory).
+   Then ffegl_video_draw for each frame (0, AVERROR(EAGAIN) before the
+   first frame, or another AVERROR code), and eglSwapBuffers. It leaves
+   its program, textures and array buffer bound, and the viewport the
+   whole surface. ffegl_video_free with the same context current. */
+typedef struct FFEGLVideo FFEGLVideo;
+FFEGLVideo *ffegl_video_new(void);
+int ffegl_video_draw(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags);
+void ffegl_video_free(FFEGLVideo *g);
+/* The shader's colour conversion, rgb = mat * (yuv - off), yuv in 0..1,
+   mat column major, for colour REELCORE_YUV_709 and/or REELCORE_YUV_FULL
+   (as reelcore_draw_yuv420 gives it). */
+void ffegl_video_coeffs(int colour, float off[3], float mat[9]);
+
 #ifdef __cplusplus
 }
 #endif
