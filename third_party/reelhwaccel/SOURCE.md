@@ -14,6 +14,17 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.29, `riscos-reelhwaccel-devkit-0.2.29.tgz` (sha256
+  42208dc121b9ac14ad3cb5f89cf9899217468445d720055c52622807ea90ebd2, from
+  the devkit's dist/r69, before its GitHub release): vcdec 0.4.13 and
+  vcenc 0.1.8 read the program's shared memory service (SMEM) whenever an
+  MMAL read finds nothing, so a message the VideoCore sends on it unasked
+  no longer sits unread (a candidate for the decoder and encoder going
+  quiet together), and count what came (`smem_unasked`, `smem_stale`).
+  hevcdec as in 0.2.28. Patch 0027 takes the devkit's 0003 change (the
+  encoder's state line in 512 bytes); 0021 and 0023 unchanged. Patch 0032
+  (ours) logs the decoder's stats, SMEM's among them, when no picture
+  comes for 5 s.
 - Devkit 0.2.28, `riscos-reelhwaccel-devkit-0.2.28.tgz` (sha256
   58c7780aad0ffa9cdce2bc8500f9d528b4b47977ae85eb5c57037c90a5654659, from
   the devkit's dist/r66, before its GitHub release): hevc_hwdec's

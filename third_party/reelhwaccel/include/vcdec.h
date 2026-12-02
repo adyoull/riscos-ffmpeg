@@ -32,7 +32,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCDEC_VERSION "0.4.12"
+#define VCDEC_VERSION "0.4.13"
 
 /* results */
 #define VCDEC_OK           0
@@ -131,6 +131,9 @@ typedef struct {
     /* (0.4.12) direct input: the decoder reads the stream straight from
        vcdec's buffers (zero copy on the input, as Linux) */
     unsigned direct_in;
+    /* (0.4.13) on the program's SMEM service (shared by every decoder and encoder in it):
+       messages the VideoCore sent on its own, and replies nobody was waiting for */
+    unsigned smem_unasked, smem_stale;
 } vcdec_stats;
 
 void vcdec_config_init(vcdec_config *c);

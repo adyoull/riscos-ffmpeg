@@ -1,0 +1,41 @@
+From: Andrew Youll <andrewyoull86@gmail.com>
+Date: Wed, 2 Dec 2026 18:30:00 +0000
+Subject: [PATCH] avcodec/h264_vchiq: the VideoCore's state logged when it
+ stops giving pictures
+
+What the decoder had sent and had back, and (vcdec 0.4.13, riscos-reelhwaccel
+devkit 0.2.29) what came unasked on the program's shared memory service, when
+no picture came for 5 s.
+---
+--- a/libavcodec/vchiqdec.c
++++ b/libavcodec/vchiqdec.c
+@@ -83,6 +83,21 @@
+     av_log(h, AV_LOG_VERBOSE, "%s\n", text);
+ }
+ 
++/* What the decoder had done when it stopped giving pictures, and what came
++   unasked on the program's shared memory service (vcdec 0.4.13): for the
++   VideoCore going quiet (riscos-reelhwaccel devkit 0.2.29) */
++static void log_stopped(AVCodecContext *avctx, const VCHIQContext *s)
++{
++    vcdec_stats st;
++    vcdec_get_stats(s->d, &st);
++    av_log(avctx, AV_LOG_ERROR,
++           "The VideoCore then: %u access units sent, %u pictures, %u format changes "
++           "(the first at %d cs, %u sent by then), the first picture at %d cs; %u direct in, "
++           "%u direct out, %u held; SMEM: %u unasked, %u late replies\n",
++           st.sent, st.pictures, st.format_changes, st.efch_cs, st.efch_aus, st.first_cs,
++           st.direct_in, st.direct, st.held_now, st.smem_unasked, st.smem_stale);
++}
++
+ static int map_result(AVCodecContext *avctx, VCHIQContext *s, int r, const char *what)
+ {
+     if (r == VCDEC_UNSUPPORTED) {
+@@ -359,6 +374,7 @@
+             t0 = av_gettime_relative();
+         } else if (av_gettime_relative() - t0 > WAIT_US) {
+             av_log(avctx, AV_LOG_ERROR, "No picture from the VideoCore in %d s\n", WAIT_US / 1000000);
++            log_stopped(avctx, s);
+             return s->failed = AVERROR_EXTERNAL;
+         }
+     }

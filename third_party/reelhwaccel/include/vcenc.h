@@ -34,7 +34,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCENC_VERSION "0.1.7"
+#define VCENC_VERSION "0.1.8"
 
 /* results (as vcdec's) */
 #define VCENC_OK           0
@@ -110,6 +110,9 @@ typedef struct {
        VideoCore's shared memory service), so no bulk transfers. direct_in, direct_out: set up;
        direct: the output buffers that came that way */
     unsigned direct_in, direct_out, direct;
+    /* (0.1.8) on the program's SMEM service (shared by every encoder and decoder in it):
+       messages the VideoCore sent on its own, and replies nobody was waiting for */
+    unsigned smem_unasked, smem_stale;
 } vcenc_stats;
 
 void vcenc_config_init(vcenc_config *c);
