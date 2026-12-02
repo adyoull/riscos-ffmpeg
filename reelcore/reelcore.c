@@ -4053,7 +4053,9 @@ static void fill(ReelCore *v)
         if (v->qn && !v->need_first && !v->paused && v->qpts[0] <= clock_now(v) + 0.005) {
             if (!(pre_on(v) && hw_frame(v->q[0])) || n > 0)
                 break;
+#ifdef REELCORE_HEVCDEC
             v->pre_fed++;
+#endif
         }
         if (v->vmore && !v->vpk_n && v->vflushed) {
             /* the end sent: the decoder's last frames, as there's room */
