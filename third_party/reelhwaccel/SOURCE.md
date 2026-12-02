@@ -14,6 +14,16 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.31, `riscos-reelhwaccel-devkit-0.2.31.tgz` (sha256
+  702e5440c9191c3381d92b76b10b3344885ea90e0793c7006687b94540b31184, from
+  the devkit's dist/r71, before its GitHub release; includes 0.2.30):
+  vcdec 0.4.15 no longer asks the decoder to stop at an aspect or colour
+  change (0.4.12-0.4.14 did, as Linux's driver, but never set the port up
+  again, so an H.264 stream whose SPS gives its colours gave no picture
+  after the format change: Reel on the Pi, h264_1080p30). 0.2.30: no
+  import above the VideoCore's first 1 GB, logged where imports are, a
+  DSB before each buffer is handed over (vcdec 0.4.14, vcenc 0.1.9).
+  hevcdec as in 0.2.29. Patches 0021, 0023 and 0027 unchanged.
 - Devkit 0.2.29, `riscos-reelhwaccel-devkit-0.2.29.tgz` (sha256
   42208dc121b9ac14ad3cb5f89cf9899217468445d720055c52622807ea90ebd2, from
   the devkit's dist/r69, before its GitHub release): vcdec 0.4.13 and

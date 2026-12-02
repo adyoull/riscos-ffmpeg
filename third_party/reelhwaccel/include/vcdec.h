@@ -32,7 +32,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCDEC_VERSION "0.4.13"
+#define VCDEC_VERSION "0.4.15"
 
 /* results */
 #define VCDEC_OK           0
@@ -68,6 +68,11 @@
                                        its first format change, or 200 cs (Reel Edit's 2 s wait) */
 #define VCDEC_NO_DIRECT_IN  4096u   /* (0.4.12) the stream by bulk transfer, not read by the decoder from
                                        vcdec's buffers itself (zero copy on the input, as Linux) */
+#define VCDEC_STOP_ON_PAR   8192u   /* (0.4.15) the decoder told to stop at a change of aspect or colour, as
+                                       Linux's driver does (0.4.12-0.4.14 always). Then the output port must
+                                       be taken down and set up again after such a format change, which
+                                       vcdec doesn't do: on the Pi 4, a stream whose SPS gives its colours
+                                       (BT.709) stopped there with no pictures (Reel). For tests only */
 #define VCDEC_NO_DIRECT      512u   /* (0.4.5) no direct output: every picture by bulk transfer,
                                        as before 0.4.5 */
 

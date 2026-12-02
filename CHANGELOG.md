@@ -5,14 +5,16 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
-- **riscos-reelhwaccel devkit 0.2.29** (vcdec 0.4.13, vcenc 0.1.8): the
-  program's shared memory service read whenever the VideoCore has nothing
-  else, so a message it sends there unasked no longer sits unread (a
-  candidate for H.264 decoding and encoding stopping together, seen on
-  the Pi as "No picture from the VideoCore in 5 s"). When no picture
-  comes, h264_vchiq now also logs what the VideoCore had done and what
-  came on that service ("The VideoCore then: ...", patch 0032). Patch
-  0027 takes the devkit's encoder change.
+- **H.264 on the VideoCore works again** (riscos-reelhwaccel devkit 0.2.31,
+  vcdec 0.4.15). With devkits 0.2.25-0.2.30 an H.264 stream whose SPS
+  gives its colours (BT.709 and the like: most camera and phone video)
+  gave no picture after the decoder's format change, and Reel decoded on
+  the ARM ("No picture from the VideoCore in 5 s"). Also from 0.2.29 and
+  0.2.30: the program's shared memory service read while waiting, and no
+  buffer handed to the VideoCore above its first 1 GB. When no picture
+  comes, h264_vchiq now also logs what the VideoCore had done ("The
+  VideoCore then: ...", patch 0032). Patch 0027 takes the devkit's
+  encoder change.
 - **ReelEGL: GPU presentation** (the window menu, off at first, kept in
   Choices). Where riscos-mesa reaches a GPU through RISC3D (a Pi 4 with
   !RISC3D), each picture is drawn with OpenGL ES 2 into a window surface
