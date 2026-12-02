@@ -202,6 +202,15 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     `ReelCoreStats.hb_left_for_converters`, `hb_fed_while_left`.
     `vc_test`: slow conversions leave due pictures with packets given
     meanwhile; 10 frames at 25 fps with converters. Mutation-checked.
+    On the Pi (Multicore, mwc11) 4K 10-bit 60p with converters asked for
+    then stopped after about 12 pictures: behind, every picture was
+    decoded already due, left for a converter, a newer one decoded
+    meanwhile, and the older dropped as late, so none was shown. Packets
+    now go on to the decoder while a due picture waits for a converter
+    only when the block has finished it, no other picture is due, and
+    it isn't late. `vc_test`: with the block only just keeping up (15 ms
+    a picture at 60 fps) after a stall, 54 of 60 shown (55 without
+    converters; 19 before). Mutation-checked.
   - `reelcore_use_cores_decoding()`, for a program that places its own
     threads (Strada, the web browser: its handoff): only the threads
     reelcore's decoding makes go to the worker cores. UnixLib's program

@@ -824,6 +824,14 @@ static double clock_smooth(ReelCore *v, double c, int64_t now)
     return pred;
 }
 
+/* How late a picture may be before it counts as late: a picture's time
+   (at the playing speed), at most 40 ms */
+static double late_tol(const ReelCore *v)
+{
+    double tol = v->fps > 0 ? 1 / (v->fps * (v->speed > 1 ? v->speed : 1)) : 0.04;
+    return tol > 0.04 ? 0.04 : tol;
+}
+
 static double clock_now(ReelCore *v)
 {
     if (v->paused)
@@ -2824,6 +2832,21 @@ fail:
     return NULL;
 }
 
+/* The picture due is the block's, decoded, and only a converter's to
+   finish (fill may go on giving the block packets meanwhile): not when
+   the block hasn't finished it, the next picture is due too, or it's
+   late */
+static int pre_converting_due(ReelCore *v)
+{
+    const hevcdec_frame *hf;
+    if (!pre_on(v) || !v->qn || !hw_frame(v->q[0]))
+        return 0;
+    if ((v->qn > 1 && v->qpts[1] <= clock_now(v) + 0.005) || v->qpts[0] < clock_now(v) - late_tol(v))
+        return 0;                         /* (another due too, or it's late: decoding more only makes more late) */
+    hf = (const hevcdec_frame *)v->q[0]->data[3];
+    return hevcdec_frame_done(hevcdec_frame_decoder(hf), hf);
+}
+
 /* The converters started (the first time): 0, or -1 if none could be */
 static int pre_start(ReelCore *v)
 {
@@ -3026,6 +3049,7 @@ static void pre_close(ReelCore *v)
 }
 #else
 static int pre_on(const ReelCore *v) { (void)v; return 0; }
+static int pre_converting_due(ReelCore *v) { (void)v; return 0; }
 static void pre_collect(ReelCore *v, int wait) { (void)v; (void)wait; }
 static void pre_submit(ReelCore *v) { (void)v; }
 static void pre_due(ReelCore *v) { (void)v; }
@@ -4047,11 +4071,16 @@ static void fill(ReelCore *v)
         }
         /* a picture due now is shown first: decoding several in a row (to
            fill up after a slow one) would make it late, and the next ...
-           But one the converters have yet to finish isn't held up by it:
-           a packet an update goes on to the block meanwhile, or it runs
-           dry and every picture after is late too (pre_left) */
+           But one the block has finished and a converter has yet to
+           isn't held up by it: a packet an update goes on to the block
+           meanwhile, or it runs dry and every picture after is late too
+           (pre_left). Not while the block itself is still at it, or a
+           second picture is due as well: more pictures then only made
+           more late, and with the block just keeping up (4K 10-bit 60p)
+           every picture was decoded, found due, left and dropped, and
+           none shown (Multicore's mwc11) */
         if (v->qn && !v->need_first && !v->paused && v->qpts[0] <= clock_now(v) + 0.005) {
-            if (!(pre_on(v) && hw_frame(v->q[0])) || n > 0)
+            if (!pre_converting_due(v) || n > 0)
                 break;
 #ifdef REELCORE_HEVCDEC
             v->pre_fed++;
@@ -4241,9 +4270,7 @@ int reelcore_update(ReelCore *v)
            that to decode (at 60 fps, anything over 16.7 ms) leaves two due
            at once; both are shown, one straight after the other, rather
            than one being thrown away. Falling further behind still skips. */
-        double tol = v->fps > 0 ? 1 / (v->fps * (v->speed > 1 ? v->speed : 1)) : 0.04;
-        if (tol > 0.04)
-            tol = 0.04;
+        double tol = late_tol(v);
         while (v->qn > 1 && v->qpts[1] <= now - tol) {
             take_frame(v);
             v->dropped++;

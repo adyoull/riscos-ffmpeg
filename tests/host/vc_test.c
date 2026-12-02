@@ -64,6 +64,9 @@ struct hevcdec_frame { AVFrame *soft; double ready_at; int prepared, converting;
 /* the block's latency (devkit 0.2.10): a picture handed out is decoded this
    long after (fake time); converting it sooner waits until then */
 static double hb_latency;
+/* and the time each picture takes the block, one after another (its
+   throughput: about 16 ms at 4K 10-bit), 0 for none */
+static double hb_serial, hb_last_ready;
 static int conv_waited;
 static void conv_wait(const hevcdec_frame *f)
 {
@@ -116,6 +119,10 @@ static void to_hw(AVFrame *f)
     f->buf[0] = av_buffer_create((uint8_t *)h, sizeof *h, hf_free, h, 0);
     f->data[3] = (uint8_t *)h;
     h->ready_at = fake_time + hb_latency;
+    if (hb_serial > 0) {
+        if (hb_last_ready < fake_time) hb_last_ready = fake_time;
+        h->ready_at = hb_last_ready += hb_serial;
+    }
     hw_live++;
 }
 
@@ -1125,12 +1132,30 @@ int main(int argc, char **argv)
                     only_delay_us = 80000;
                     play(argv[6], 0, &slowc);
                     only_delay_us = 0;
-                    reelcore_set_hevc_converters(-1);
                     c0 = to_i420_calls + to_half_calls - c0;
+                    /* the block only just keeping up (15 ms a picture at 60
+                       fps) after a stall (Multicore's mwc11: 4K 10-bit 60p with converters
+                       stopped after 12 pictures: every picture decoded,
+                       found already due and not done by the block, left,
+                       more decoded meanwhile, and dropped as late, so none
+                       was ever shown). Most pictures shown. */
+                    run_t lat;
+                    hb_serial = 0.015;
+                    hb_last_ready = 0;
+                    hiccup_at = 0.3;
+                    play(argv[6], 0, &lat);
+                    hiccup_at = -1;
+                    hb_serial = 0;
+                    reelcore_set_hevc_converters(-1);
+                    printf("  HEVC block over 1080p, converters on, the block 15 ms a picture at 60 fps, a stall: %u shown of %u, %u late, "
+                           "end %d\n", lat.shown, lat.decoded, lat.late, lat.end);
+                    CHECK(lat.end && lat.shown * 10 >= lat.decoded * 8 && lat.shown > 20,
+                          "converters on, the block 15 ms a picture, a stall: %u shown of %u (%u late), end %d (want 80%% or more)",
+                          lat.shown, lat.decoded, lat.late, lat.end);
                     cpus = 1;
                     reelcore_use_cores();
                     draw_mode = 0;
-                    asked_hb -= 3;
+                    asked_hb -= 4;
                     printf("  HEVC block over 1080p, converters on: up to %d pictures waiting, of them up to %d the "
                            "block's frames and %d converted; %u shown of %u, %u converted on the workers; slow "
                            "conversions: up to %d of the block's waiting, %u shown; %d converted by this thread\n", conv.max_q,
