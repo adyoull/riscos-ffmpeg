@@ -47,10 +47,10 @@ IfThere <MesaLibs$Dir>.lib.libMesaGPU/so/1 Then Set ReelEGL$GPULib 1
 If "<ReelEGL$GPULib>" = "" Then Error ReelEGL needs !MesaLibs 20.3.5-26 or later (with libMesaGPU) in !Boot.Resources
 Set ReelEGL$LD$Env "LD_LIBRARY_PATH=/MesaLibs:"
 
-| The program (FFmpeg and the player) is about 20MB, and !MesaLibs's
-| libraries are loaded beside it (about 25MB); its memory for pictures and
+| The program (FFmpeg and the player) needs about 37MB, and !MesaLibs's
+| libraries are loaded beside it (about 26MB); its memory for pictures and
 | sound is in a dynamic area ("ReelEGL Heap").
-WimpSlot -min 61440K -max 61440K
+WimpSlot -min 73728K -max 73728K
 | Log (<Wimp$ScrapDir>.ReelEGLLog; Log on the icon bar menu opens it): off in
 | release builds, as it costs a little time while playing. For one, put a |
 | in front of the next line. (Test builds come with it commented out. A
