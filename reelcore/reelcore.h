@@ -289,6 +289,8 @@ typedef struct ReelCoreStats {
     int hb_frames_waiting;            /* of pictures_waiting, the HEVC block's frames not converted yet */
     unsigned hb_polls;                /* the block looked at while waiting for a worker's conversion (kept going) */
     unsigned hb_buffers_made;         /* memory made for the pictures converted on workers (the rest used again) */
+    unsigned hb_left_for_converters;  /* due pictures left a moment for the workers to finish */
+    unsigned hb_fed_while_left;       /* ... video packets given to the decoder meanwhile */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 

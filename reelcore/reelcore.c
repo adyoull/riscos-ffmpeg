@@ -74,6 +74,7 @@ static void cur_changed(ReelCore *v);
 #define HB_4K_AHEAD   6      /* the HEVC block's pictures over 1080p kept ahead at most (each a 12.6-16.6 MB frame
                                 in a Physical Memory Pool: memory and logical address space; devkit 0.2.15 gives
                                 them back once let go) */
+#define PRE_IN_HAND   4      /* ... the converters' jobs in hand at most (a converter each, and one more waiting) */
 #define HB_PRE_AHEAD  QROOM  /* ... and with the converters on (MWC), pictures kept ahead over 1080p, of which no
                                 more than HB_4K_AHEAD the block's frames: the rest converted, 3-12 MB each (pics_wanted) */
 #define AUDIO_AHEAD   0.25   /* seconds of sound kept queued (SDL) */
@@ -268,7 +269,7 @@ struct ReelCore {
         int half;                      /* halved (hevcdec_frame_to_i420_half_only) */
         int state;                     /* PRE_FREE, PRE_QUEUED, PRE_RUNNING, PRE_DONE, PRE_FAILED */
         double pts;                    /* when it's due: the earliest queued is converted first */
-    } pre[4];                          /* (a converter each, and one more waiting) */
+    } pre[PRE_IN_HAND];
     pthread_t pre_th[3];               /* the converters: one a worker core, at most 3 */
     int pre_nth;                       /* how many were started */
     int pre_started, pre_quit;
@@ -283,6 +284,8 @@ struct ReelCore {
     unsigned pre_pool_made;            /* buffers the pool has made (not reused) */
     int64_t pre_due_us;                /* time this thread spent waiting in pre_due */
     hevcdec *pre_dec;                  /* the block's decoder, for its stats (until pre_stop) */
+    unsigned pre_left;                 /* times a due picture was left for the converters to finish */
+    unsigned pre_fed;                  /* packets given to the decoder while one was (fill) */
 #endif
     int64_t behind_since;              /* slip_check: behind since (av_gettime_relative), 0 if not */
     int64_t slipped_at;                /* ... the last slip (0: none) */
@@ -872,6 +875,17 @@ int pthread_attr_setmwc_np(pthread_attr_t *attr, int on) __attribute__((weak));
 
 static int cores = 1;                 /* reelcore_use_cores: cores to decode on */
 static int hevc_converters = -1;      /* reelcore_set_hevc_converters: below 0 the default (a worker core each) */
+
+/* By default no HEVC converters over 1080p above 30 fps: on the Pi
+   (Multicore, mwc9) 4K 10-bit 60p with converters fell to 11-50 a second
+   in cycles (1, 2 or 3 alike), and held 60 without; 30 fps and 1080p
+   were fine with them. Reel$Converters overrides it. */
+static int converters_for(double fps, int w, int h)
+{
+    if (cores <= 1 || hevc_converters == 0)
+        return 0;
+    return hevc_converters > 0 || !(fps > 31 && (int64_t)w * h > 1920 * 1088);
+}
 static int own_only;                  /* reelcore_use_cores_decoding: only reelcore's threads */
 
 void reelcore_set_hevc_converters(int n)
@@ -1006,6 +1020,12 @@ static AVCodecContext *open_video_decoder(ReelCore *v, AVStream *st)
             int ahead = pics_for(fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25);
             if ((int64_t)st->codecpar->width * st->codecpar->height > 1920 * 1088 && ahead > HB_4K_AHEAD)
                 ahead = HB_4K_AHEAD;
+            /* with converters, the frames in their hands too: a frame goes
+               back only once its job is collected (Multicore's mwc10; the
+               pool may not run dry, ReelHWAccel's (b)) */
+            if (converters_for(fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25, st->codecpar->width,
+                               st->codecpar->height))
+                ahead += PRE_IN_HAND;
             av_dict_set_int(&opts, "spare_frames", ahead + 2 > 32 ? 32 : ahead + 2, 0);
             /* (devkit 0.2.28) and as many made as the decoder opens, here,
                rather than one by one in the first pictures' time: each
@@ -2118,9 +2138,10 @@ int reelcore_debug(const ReelCore *v, char *buf, int size)
     if (n < size && v->hb)
         n += snprintf(buf + n, size - n, "; HEVC block: %d waiting unconverted, %u converted on workers (%d), "
                       "%u here (%u with the block busy), %u left not done, %u due waited for from the block, %u polls "
-                      "while waiting, %.2f s waiting for them, %u buffers made for them", hb_waiting(v), v->pre_converted,
-                      v->pre_nth, v->hb_conv_busy + v->hb_conv_idle, v->hb_conv_busy, v->hb_not_done, v->pre_block_waits,
-                      v->pre_polls, v->pre_due_us / 1e6, v->pre_pool_made);
+                      "while waiting, %.2f s waiting for them, %u buffers made for them, %u due left for them (%u packets "
+                      "given meanwhile)", hb_waiting(v), v->pre_converted, v->pre_nth, v->hb_conv_busy + v->hb_conv_idle,
+                      v->hb_conv_busy, v->hb_not_done, v->pre_block_waits, v->pre_polls, v->pre_due_us / 1e6,
+                      v->pre_pool_made, v->pre_left, v->pre_fed);
     if (n < size && v->pre_dec) {         /* (the block's own: its frames, made and given back; its waits) */
         hevcdec_stats hs;
         hevcdec_get_stats(v->pre_dec, &hs);
@@ -2195,6 +2216,8 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->hb_worker_converted = v->pre_converted;
     st->hb_polls = v->pre_polls;
     st->hb_buffers_made = v->pre_pool_made;
+    st->hb_left_for_converters = v->pre_left;
+    st->hb_fed_while_left = v->pre_fed;
 #endif
 #ifdef REELCORE_HEVCDEC
     if (v->cur && hw_frame(v->cur)) {          /* the block's own: conversions that waited, cleans */
@@ -2683,14 +2706,8 @@ static void *pre_thread(void *arg)
 
 static int pre_on(const ReelCore *v)
 {
-    /* By default none over 1080p above 30 fps: on the Pi (Multicore,
-       mwc9) 4K 10-bit 60p with converters fell to 11-50 a second in
-       cycles (1, 2 or 3 alike), and held 60 without; 30 fps and 1080p
-       were fine with them. Reel$Converters overrides it. */
-    if (hevc_converters < 0 && v->vst && v->fps > 31 &&
-        (int64_t)v->vst->codecpar->width * v->vst->codecpar->height > 1920 * 1088)
-        return 0;
-    return cores > 1 && hevc_converters != 0 && v->hb && !v->hb_failed && !v->pre_cant;
+    return v->hb && !v->hb_failed && !v->pre_cant && v->vst &&
+           converters_for(v->fps, v->vst->codecpar->width, v->vst->codecpar->height);
 }
 
 /* the job converting F (the block's frame), or NULL */
@@ -4029,9 +4046,15 @@ static void fill(ReelCore *v)
             }
         }
         /* a picture due now is shown first: decoding several in a row (to
-           fill up after a slow one) would make it late, and the next ... */
-        if (v->qn && !v->need_first && !v->paused && v->qpts[0] <= clock_now(v) + 0.005)
-            break;
+           fill up after a slow one) would make it late, and the next ...
+           But one the converters have yet to finish isn't held up by it:
+           a packet an update goes on to the block meanwhile, or it runs
+           dry and every picture after is late too (pre_left) */
+        if (v->qn && !v->need_first && !v->paused && v->qpts[0] <= clock_now(v) + 0.005) {
+            if (!(pre_on(v) && hw_frame(v->q[0])) || n > 0)
+                break;
+            v->pre_fed++;
+        }
         if (v->vmore && !v->vpk_n && v->vflushed) {
             /* the end sent: the decoder's last frames, as there's room */
             decode(v, v->vdec, NULL, 1);
@@ -4237,6 +4260,22 @@ int reelcore_update(ReelCore *v)
             const hevcdec_frame *hf = (const hevcdec_frame *)v->q[0]->data[3];
             if (!hevcdec_frame_done(hevcdec_frame_decoder(hf), hf)) {
                 v->hb_not_done++;
+                v->hb_wait = 1;
+                goto end_check;
+            }
+        }
+        /* With the converters on, a picture due that they haven't finished
+           is left too, while the block is fed (fill), for at most
+           HB_WAIT_MAX, then waited for (pre_due). Waiting at once kept
+           anything from reaching the block for the whole wait: on the Pi
+           (Multicore, mwc10) 4K 10-bit 60p with converters spent 5 s of 12
+           waiting, the block ran dry, and every picture after was late
+           (10-45 a second in cycles); ReelHWAccel's reading */
+        if (v->hb && hw_frame(v->q[0]) && pre_on(v) && now - v->qpts[0] < HB_WAIT_MAX) {
+            pre_collect(v, 0);
+            if (hw_frame(v->q[0])) {
+                pre_submit(v);             /* (given to a converter, if it isn't yet) */
+                v->pre_left++;
                 v->hb_wait = 1;
                 goto end_check;
             }

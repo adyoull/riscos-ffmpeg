@@ -157,6 +157,18 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     block's frames made and given back and its waits. `vc_test`: no
     converters over 1080p at 60 fps by default; with them, at most 16
     buffers made for 60 pictures. Mutation-checked.
+    On the Pi (Multicore, mwc10) the default held 60; with converters,
+    the pool wasn't it (12-13 buffers, no more pages moved) but the
+    main thread spent 5 s of 12 waiting for them, with nothing given to
+    the block meanwhile, so it ran dry and every picture after was late
+    (ReelHWAccel's reading). Now a due picture the converters haven't
+    finished is left a moment (at most `HB_WAIT_MAX`, then waited for)
+    while a packet an update still goes to the decoder; and the block's
+    frames made at open count the converters' jobs too (4 more, so the
+    pool doesn't run dry). Reel's log line counts both.
+    `ReelCoreStats.hb_left_for_converters`, `hb_fed_while_left`.
+    `vc_test`: slow conversions leave due pictures with packets given
+    meanwhile; 10 frames at 25 fps with converters. Mutation-checked.
   - `reelcore_use_cores_decoding()`, for a program that places its own
     threads (Strada, the web browser: its handoff): only the threads
     reelcore's decoding makes go to the worker cores. UnixLib's program
