@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <libavformat/avformat.h>
 #include "kernel.h"
 #include "reelcore.h"
@@ -155,6 +156,12 @@ static double away(const char *video, const char *sound, double lead, const char
         return -1;
     if (lead > 0)
         CHECK(reelcore_set_audio_lead(v, lead) == lead, "%s: the lead asked for isn't the one used", what);
+    /* (files with REELCORE_ASYNC: the decoder set up on reelcore's thread,
+       in real time; the test's clock from when it's open) */
+    for (int i = 0; i < 10000 && (r = reelcore_update(v)) == REELCORE_OPENING; i++)
+        usleep(1000);
+    CHECK(r == REELCORE_READY, "%s: opening gave %d", what, r);
+    t0 = fake_time;
     for (int i = 0; i < 20000 && r != REELCORE_END && r != REELCORE_FAILED; i++) {
         r = reelcore_update(v);
         if (!gone && fake_time - t0 >= 3) {

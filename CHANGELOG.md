@@ -5,6 +5,22 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel and ReelEGL: the desktop keeps going while a file opens.** A file
+  is opened in the background, as addresses already were: its video
+  decoder is set up by a thread of reelcore's (the Pi 4's HEVC block makes
+  its frames as it opens, 2-3 s for a 4K file, which held the desktop that
+  long), and what was playing carries on meanwhile. "Opening" shows if it
+  takes more than 0.3 s.
+  - **reelcore:** `REELCORE_ASYNC` now applies to files too: the input is
+    opened at once, the video decoder set up on a thread on the program's
+    core, then the sound and the clock on the caller's thread at
+    `REELCORE_READY`. `reelcore_close()` meanwhile waits for the set-up.
+  - **Tests:** vc_test opens a file with a decoder 0.3 s slow to open:
+    the call returns at once, `REELCORE_OPENING` meanwhile, the decoder
+    opened on another thread, then it plays; closed while opening, it
+    waits. Mutation-checked (no thread, files opened at once, no join at
+    close, READY too soon). reel_test and sound_gap_test wait for a file
+    to open.
 - **H.264 on the VideoCore works again** (riscos-reelhwaccel devkit 0.2.31,
   vcdec 0.4.15). With devkits 0.2.25-0.2.30 an H.264 stream whose SPS
   gives its colours (BT.709 and the like: most camera and phone video)

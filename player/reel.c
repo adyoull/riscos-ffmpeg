@@ -234,6 +234,8 @@ static struct {
     source_t opening_src;
     int opening_cs;                     /* when it started */
     int opening_win;                    /* the window was opened just to say "Opening" */
+    int opening_said;                   /* "Opening" shown (a file's after OPENING_WIN_CS) */
+    int opening_net;                    /* what's opening is an address */
     source_t cur;                       /* what's playing */
     char file[256], title[160], time_text[40], play_text[8];
     char name[128];                     /* what's playing, to show: the title, leaf or host */
@@ -2227,6 +2229,7 @@ static void list_clear(void);
 static void choices_save(void);
 static void mini_show(void);
 static void opening_cancel(void);
+static void opening_say(void);
 
 static void panel_forget_video(void);
 
@@ -2820,11 +2823,16 @@ static void title_redraw(void)
     swi(Wimp_ForceRedraw, &r);
 }
 
-/* ---- opening: a file at once, an address in the background ---------------
+/* ---- opening, in the background ------------------------------------------
 
-   An address is opened by reelcore's reader thread (REELCORE_ASYNC): what
-   was playing carries on until it's ready (tick() asks); with nothing
-   playing, the window opens at once to say so. */
+   Opened with REELCORE_ASYNC: an address by reelcore's reader thread, and
+   a file's decoders set up by a thread of reelcore's (a 4K HEVC file's
+   frames take 2-3 s to make), so the desktop keeps going. What was playing
+   carries on until it's ready (tick() asks). With nothing playing, the
+   window opens to say so: at once for an address, after OPENING_WIN_CS
+   for a file (most are ready sooner). */
+
+#define OPENING_WIN_CS 30
 
 static void opened(ReelCore *v, const source_t *src);
 
@@ -2836,7 +2844,7 @@ static void opening_cancel(void)
         S.opening = NULL;
     }
     source_free(&S.opening_src);
-    S.opening_win = 0;
+    S.opening_win = S.opening_said = 0;
 }
 
 static void opening_window(const char *name)
@@ -2877,7 +2885,7 @@ static void play_source(const source_t *src)
     if ((!cs.user_agent || !*cs.user_agent) && getenv(APP "$UserAgent") && *getenv(APP "$UserAgent"))
         cs.user_agent = getenv(APP "$UserAgent");   /* (some sites refuse FFmpeg's own, Lavf/...) */
     cs.title = src->title;
-    v = reelcore_open_source(&cs, (S.loop && S.list_n <= 1 ? REELCORE_LOOP : 0) | (net ? REELCORE_ASYNC : 0) |
+    v = reelcore_open_source(&cs, (S.loop && S.list_n <= 1 ? REELCORE_LOOP : 0) | REELCORE_ASYNC |
                              (getenv(APP "$NoAutoFast") ? REELCORE_NO_AUTOFAST : 0) |
                              (getenv(APP "$NoVideoCore") ? REELCORE_NO_VIDEOCORE : 0) |
                              (getenv(APP "$NoHEVCBlock") ? REELCORE_NO_HEVC_BLOCK : 0));
@@ -2887,29 +2895,39 @@ static void play_source(const source_t *src)
         report(msg);
         return;
     }
-    if (!net) {
-        opened(v, src);
-        return;
-    }
     S.opening = v;
     S.opening_cs = now_cs();
+    S.opening_net = net;
     if (source_copy(&S.opening_src, src) != 0) {
         opening_cancel();
         return;
     }
-    if (S.v) {                          /* the one playing carries on meanwhile */
+    if (net)
+        opening_say();
+}
+
+/* "Opening" in the title of what's playing (which carries on), or in a
+   window opened to say so */
+static void opening_say(void)
+{
+    char name[128];
+    source_name(&S.opening_src, name, sizeof(name));
+    S.opening_said = 1;
+    if (S.v) {
         snprintf(S.title, sizeof(S.title), "Opening %s...", name);
         title_redraw();
     } else
         opening_window(name);
 }
 
-/* Called while an address is opening (each null) */
+/* Called while something is opening (each null) */
 static void opening_tick(void)
 {
     ReelCore *v = S.opening;
     int r = reelcore_update(v);
     if (r == REELCORE_OPENING) {
+        if (!S.opening_said && now_cs() - S.opening_cs >= OPENING_WIN_CS)
+            opening_say();
         if (!S.v) {
             char t[40];
             int s = (now_cs() - S.opening_cs) / 100;
@@ -2947,7 +2965,7 @@ static void opening_tick(void)
         }
     }
     source_free(&S.opening_src);
-    S.opening_win = 0;
+    S.opening_win = S.opening_said = 0;
 }
 
 /* v is open (and src is what it is): it replaces what was playing */
@@ -5849,6 +5867,7 @@ int reel_main(int argc, char **argv)
 
 #ifdef REEL_TEST
 ReelCore *reel_test_video(void) { return S.v; }
+int reel_test_opening_file(void) { return S.opening && !S.opening_net; }
 #ifdef REEL_EGL
 int reel_test_surface(int *w, int *h, int *full)
 {

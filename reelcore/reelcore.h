@@ -86,7 +86,12 @@ typedef struct ReelCoreSource {
    (NULL only if it couldn't even start) and reelcore_update() returns
    REELCORE_OPENING until the address is open, then REELCORE_READY once
    (reelcore_width etc. now answer), or REELCORE_FAILED. Without it, the
-   call waits until it's open. Files are always opened at once. */
+   call waits until it's open. A file's input is opened at once; with
+   REELCORE_ASYNC its decoders are then set up on a thread of reelcore's
+   own (the Pi 4's HEVC block makes its frames as it opens, 2-3 s at 4K),
+   with the same REELCORE_OPENING, then REELCORE_READY or REELCORE_FAILED
+   from reelcore_update(). reelcore_close() meanwhile waits for the set-up
+   to finish. */
 ReelCore *reelcore_open_source(const ReelCoreSource *src, int flags);
 /* 1: an address (a "scheme://" other than file:), read over the network */
 int reelcore_is_network(const char *url);

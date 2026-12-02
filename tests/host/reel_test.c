@@ -32,6 +32,7 @@
 
 int reel_main(int argc, char **argv);
 ReelCore *reel_test_video(void);
+int reel_test_opening_file(void);
 #ifdef REEL_EGL
 /* ReelEGL: the picture is a (fake) EGL surface; what was last shown is
    fake_shown, from eglSwapBuffers */
@@ -272,6 +273,13 @@ static double pos_before;
 static int next_event(int *b)
 {
     int ev;
+    /* a file opens in the background (its decoder set up by a thread of
+       reelcore's, in real time): nulls, the script's clock held, until
+       it's open */
+    if (reel_test_opening_file()) {
+        usleep(1000);
+        return 0;
+    }
     if (phase < 0) {
         ev = script(b);
         if (ev >= 0)

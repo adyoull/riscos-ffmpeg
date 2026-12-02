@@ -154,6 +154,13 @@ struct ReelCore {
     struct Net *net;                   /* network: the reading thread, or NULL */
     char *title;                       /* ReelCoreSource.title, or NULL */
     int ready;                         /* opened and set up (async opening: not yet) */
+    /* (REELCORE_ASYNC) the decoders set up by a thread of their own, so the
+       caller keeps going meanwhile: a 4K HEVC block's frames take 2-3 s to
+       make (their pages claimed), which held a Wimp task that long */
+    pthread_t setup_th;
+    pthread_mutex_t setup_lock;
+    int setup_state;                   /* 0 not started, 1 running, 2 done, -1 failed */
+    int setup_started;                 /* (the thread to be joined) */
     double lpts[2];                    /* local file + separate sound: the last packet */
     int leof[2];                       /* read from each, and which have ended */
     int vs, as;                        /* stream indexes, -1 = none */
@@ -1353,7 +1360,10 @@ static int select_streams(ReelCore *v)
 
 /* After the inputs are open and the streams chosen: the decoders, the
    picture's size and rate, the sound device. In the caller's thread. */
-static int setup_decoders(ReelCore *v)
+/* The video's decoder (slow for a hardware one: the HEVC block's frames
+   are made as it opens), and what it says of the picture: no sound, no
+   clock, so it can run on a thread of its own (setup_thread) */
+static int setup_video(ReelCore *v)
 {
     AVStream *st = v->vst;
     if (!(v->vdec = open_video_decoder(v, st))) {
@@ -1386,6 +1396,13 @@ static int setup_decoders(ReelCore *v)
     }
     v->duration = v->fmt->duration > 0 ? v->fmt->duration / (double)AV_TIME_BASE :
                   v->afmt && v->afmt->duration > 0 ? v->afmt->duration / (double)AV_TIME_BASE : 0;
+    return 0;
+}
+
+/* The rest, on the caller's thread: the sound's decoder and device, and
+   the clock started */
+static int setup_rest(ReelCore *v)
+{
     if (v->as >= 0 && (!(v->adec = open_decoder(v->ast)) || open_audio(v) < 0)) {
         avcodec_free_context(&v->adec);
         v->as = -1;                        /* (its packets are dropped as they come) */
@@ -1402,10 +1419,81 @@ static int setup_decoders(ReelCore *v)
     } else if (v->dev)
         aud_pause(v, 0);
     timer_set(v, 0);
-    v->ready = 1;
     v->yuv_k = 1;
-    sub_setup(v);
     return 0;
+}
+
+static int setup_decoders(ReelCore *v)
+{
+    return setup_video(v) < 0 ? -1 : setup_rest(v);
+}
+
+/* Set up: open now (on the caller's thread), and the subtitles chosen */
+static void core_ready(ReelCore *v)
+{
+    v->ready = 1;
+    sub_setup(v);
+}
+
+static void index_note(ReelCore *v);
+
+/* The video's decoder set up on a thread of reelcore's own on the
+   program's core (it makes SWIs: hevcdec claims its frames' pages); the
+   caller's thread only asks how it's going (setup_poll) until it's done */
+static void *setup_thread(void *arg)
+{
+    ReelCore *v = arg;
+    int r = setup_video(v);
+    pthread_mutex_lock(&v->setup_lock);
+    v->setup_state = r < 0 ? -1 : 2;
+    pthread_mutex_unlock(&v->setup_lock);
+    return NULL;
+}
+
+static void setup_join(ReelCore *v)
+{
+    if (v->setup_started) {
+        pthread_join(v->setup_th, NULL);
+        pthread_mutex_destroy(&v->setup_lock);
+        v->setup_started = 0;
+    }
+}
+
+/* The inputs are open: the video decoder's set-up started on its thread
+   (or, if no thread can be had, done here); REELCORE_OPENING while it
+   runs; then the rest here, and REELCORE_READY, or REELCORE_FAILED */
+static int setup_poll(ReelCore *v)
+{
+    int state;
+    if (!v->setup_state) {
+        v->setup_state = 1;
+        if (pthread_mutex_init(&v->setup_lock, NULL) == 0) {
+            if (create_home_thread(&v->setup_th, setup_thread, v) == 0) {
+                v->setup_started = 1;
+                return REELCORE_OPENING;
+            }
+            pthread_mutex_destroy(&v->setup_lock);
+        }
+        v->setup_state = setup_video(v) < 0 ? -1 : 2;
+    } else if (v->setup_started) {
+        pthread_mutex_lock(&v->setup_lock);
+        state = v->setup_state;
+        pthread_mutex_unlock(&v->setup_lock);
+        if (state == 1)
+            return REELCORE_OPENING;
+        setup_join(v);
+    }
+    if (v->setup_state > 0 && setup_rest(v) < 0)
+        v->setup_state = -1;
+    if (v->setup_state < 0) {
+        if (!last_error[0])
+            set_error("%s", "can't play it");
+        return REELCORE_FAILED;
+    }
+    core_ready(v);
+    if (!v->net)
+        index_note(v);
+    return REELCORE_READY;
 }
 
 static void open_error(const char *what, int ret)
@@ -1514,8 +1602,6 @@ static int net_kind(const ReelCore *v, int k, const AVPacket *p)
 }
 
 static void seek_input(AVFormatContext *fc, double seconds);
-static void index_note(ReelCore *v);
-
 /* Seeks the sound's own input to SECONDS from the start of the video's
    (pkt_time's timeline) */
 static void seek_sound(const ReelCore *v, AVFormatContext *fc, double seconds)
@@ -1835,6 +1921,7 @@ static ReelCore *net_start(ReelCore *v, int flags)
         reelcore_close(v);
         return NULL;
     }
+    core_ready(v);
     return v;
 }
 
@@ -1892,8 +1979,13 @@ ReelCore *reelcore_open_source(const ReelCoreSource *src, int flags)
         open_error("the sound", ret);
         goto fail;
     }
-    if (select_streams(v) < 0 || setup_decoders(v) < 0)
+    if (select_streams(v) < 0)
         goto fail;
+    if (flags & REELCORE_ASYNC)            /* the decoders on a thread: reelcore_update says when */
+        return v;
+    if (setup_decoders(v) < 0)
+        goto fail;
+    core_ready(v);
     index_note(v);
     return v;
 
@@ -2040,6 +2132,7 @@ void reelcore_close(ReelCore *v)
 {
     if (!v)
         return;
+    setup_join(v);                         /* (a set-up under way finishes first: it can't be stopped) */
     if (v->net) {
         struct Net *n = v->net;
         if (n->started) {
@@ -4186,7 +4279,7 @@ int reelcore_update(ReelCore *v)
     double now;
 
     if (!v->ready) {                       /* opening (REELCORE_ASYNC) */
-        int state = v->net ? net_state(v) : -1;
+        int state = v->net ? net_state(v) : 1;
         if (state < 0) {
             pthread_mutex_lock(&v->net->lock);
             snprintf(last_error, sizeof(last_error), "%s", v->net->error);
@@ -4197,12 +4290,9 @@ int reelcore_update(ReelCore *v)
             net_give_time(v, 10);
             return REELCORE_OPENING;
         }
-        if (setup_decoders(v) < 0) {
-            if (!last_error[0])
-                set_error("%s", "can't play it");
+        if (v->setup_state < 0)            /* (said once: REELCORE_FAILED) */
             return REELCORE_FAILED;
-        }
-        return REELCORE_READY;
+        return setup_poll(v);
     }
     if ((v->vc && v->vc_failed) || (v->hb && v->hb_failed))
         hw_fallback(v);

@@ -306,9 +306,28 @@ const AVCodec *__wrap_avcodec_find_decoder_by_name(const char *name)
 }
 
 int __real_avcodec_open2(AVCodecContext *c, const AVCodec *codec, AVDictionary **o);
+/* REELCORE_ASYNC with a file: the hardware decoder's open (its frames
+   made: 2-3 s at 4K on the Pi) slowed by OPEN_DELAY_US of real time, and
+   the thread it ran on */
+#include <pthread.h>
+#include <time.h>
+static pthread_t test_main, open_on;
+static int open_delay_us, opens_seen;
+
+static double real_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
 int __wrap_avcodec_open2(AVCodecContext *c, const AVCodec *codec, AVDictionary **o)
 {
     if (pending) {
+        open_on = pthread_self();
+        opens_seen++;
+        if (open_delay_us)
+            usleep(open_delay_us);
         AVDictionaryEntry *e = o && *o ? av_dict_get(*o, "out_buffers", NULL, 0) : NULL;
         AVDictionaryEntry *e8 = o && *o ? av_dict_get(*o, "output_8bit", NULL, 0) : NULL;
         AVDictionaryEntry *eh = o && *o ? av_dict_get(*o, "output_hw", NULL, 0) : NULL;
@@ -627,6 +646,7 @@ int main(int argc, char **argv)
 #ifdef REELCORE_HEVCDEC
     main_thread = pthread_self();
 #endif
+    test_main = pthread_self();
     reelcore_set_log(log_line, 1);
     if (argc < 2) return 1;
 
@@ -671,6 +691,61 @@ int main(int argc, char **argv)
             CHECK(r == REELCORE_END, "loop turned off: didn't end");
             reelcore_close(v);
         }
+    }
+
+    /* REELCORE_ASYNC with a file: the call returns while the decoder (slow
+       to open: the HEVC block's frames at 4K) is set up on a thread of
+       reelcore's, so a Wimp task keeps polling; then READY on the caller's
+       thread, and it plays. Closed while still opening: waits for it. */
+    {
+        ReelCoreSource src = { argv[1], NULL, NULL, NULL, NULL };
+        double t0, took, waited = 0;
+        int r = REELCORE_OPENING, openings = 0, frames = 0, w_early;
+        ReelCore *v;
+        open_delay_us = 300000;
+        opens_seen = 0;
+        t0 = real_now();
+        v = reelcore_open_source(&src, REELCORE_ASYNC | REELCORE_NO_AUDIO);
+        took = real_now() - t0;
+        w_early = v ? reelcore_width(v) : -1;
+        CHECK(v != NULL, "async open");
+        while (v && r == REELCORE_OPENING && real_now() - t0 < 10) {
+            r = reelcore_update(v);
+            if (r == REELCORE_OPENING) {
+                openings++;
+                usleep(2000);
+            }
+        }
+        waited = real_now() - t0;
+        printf("  REELCORE_ASYNC file: returned in %.3f s, %d updates OPENING over %.2f s, then %d; "
+               "the decoder opened %s the caller's thread\n", took, openings, waited, r,
+               opens_seen && !pthread_equal(open_on, test_main) ? "off" : "on");
+        CHECK(took < 0.15, "async open: the call took %.2f s (the decoder's 0.3 s open not on a thread?)", took);
+        CHECK(w_early == 0, "async open: width %d before READY (want 0)", w_early);
+        CHECK(openings > 10 && waited >= 0.28, "async open: %d updates OPENING over %.2f s", openings, waited);
+        CHECK(r == REELCORE_READY, "async open: %d, want READY", r);
+        CHECK(opens_seen == 1 && !pthread_equal(open_on, test_main), "async open: decoder opened %d times, on the caller's thread %d",
+              opens_seen, opens_seen ? pthread_equal(open_on, test_main) : -1);
+        CHECK(v && reelcore_width(v) > 0, "async open: no width once READY");
+        open_delay_us = 0;
+        for (int i = 0; v && r == REELCORE_READY && i < 20000 && frames < 10; i++) {
+            if (reelcore_update(v) == REELCORE_NEW_FRAME)
+                frames++;
+            fake_time += 0.002;
+        }
+        CHECK(frames == 10, "async open: %d pictures after READY", frames);
+        reelcore_close(v);
+
+        open_delay_us = 300000;             /* closed while the decoder is still opening */
+        v = reelcore_open_source(&src, REELCORE_ASYNC | REELCORE_NO_AUDIO);
+        r = v ? reelcore_update(v) : -1;
+        t0 = real_now();
+        reelcore_close(v);
+        took = real_now() - t0;
+        printf("  closed while opening (%d): close waited %.2f s for the set-up\n", r, took);
+        CHECK(r == REELCORE_OPENING && took > 0.1, "closed while opening: update %d, close took %.2f s", r, took);
+        open_delay_us = 0;
+        asked = 0;                          /* (the tests below count from here) */
     }
 
     /* the VideoCore, its input full before every packet */
