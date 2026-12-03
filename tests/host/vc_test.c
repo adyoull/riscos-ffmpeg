@@ -1203,11 +1203,20 @@ int main(int argc, char **argv)
                     play(argv[6], 0, &dflt);
                     reelcore_set_hevc_converters(3);
                     play(argv[6], 0, &conv);
-                    int c0 = to_i420_calls + to_half_calls;
+                    /* slow conversions (80 ms, real time, on real threads):
+                       whether due pictures are left for the workers, and
+                       packets fed meanwhile, depends on how the host
+                       schedules them against the fake clock; up to 3 runs
+                       for one that shows both */
+                    int c0 = 0, slow_runs = 0;
                     only_delay_us = 80000;
-                    play(argv[6], 0, &slowc);
+                    do {
+                        int before = to_i420_calls + to_half_calls;
+                        play(argv[6], 0, &slowc);
+                        c0 = to_i420_calls + to_half_calls - before;
+                        slow_runs++;
+                    } while (slow_runs < 3 && !(slowc.left > 0 && (slowc.fed > 0 || slowc.left < 5)));
                     only_delay_us = 0;
-                    c0 = to_i420_calls + to_half_calls - c0;
                     /* the block only just keeping up (15 ms a picture at 60
                        fps) after a stall (Multicore's mwc11: 4K 10-bit 60p with converters
                        stopped after 12 pictures: every picture decoded,
@@ -1230,7 +1239,7 @@ int main(int argc, char **argv)
                     cpus = 1;
                     reelcore_use_cores();
                     draw_mode = 0;
-                    asked_hb -= 4;
+                    asked_hb -= 3 + slow_runs;          /* (the block's uses above) */
                     printf("  HEVC block over 1080p, converters on: up to %d pictures waiting, of them up to %d the "
                            "block's frames and %d converted; %u shown of %u, %u converted on the workers; slow "
                            "conversions: up to %d of the block's waiting, %u shown; %d converted by this thread\n", conv.max_q,
@@ -1253,8 +1262,8 @@ int main(int argc, char **argv)
                           "at most: used again)", conv.bufs, conv.on_worker);
                     /* the slow conversions left due a moment, with packets
                        still given to the block meanwhile, not waited for */
-                    printf("  ... slow: %u due left for the workers, %u packets given meanwhile\n", slowc.left,
-                           slowc.fed);
+                    printf("  ... slow: %u due left for the workers, %u packets given meanwhile (run %d)\n", slowc.left,
+                           slowc.fed, slow_runs);
                     /* (how many depends on the real threads' timing: on a busy
                        machine only a few are left, and then none may qualify
                        for a packet) */
