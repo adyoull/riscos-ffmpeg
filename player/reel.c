@@ -2948,7 +2948,7 @@ static void opening_tick(void)
         char name[128], msg[300];
         source_name(&S.opening_src, name, sizeof(name));
         snprintf(msg, sizeof(msg), "%s: %s", name, reelcore_last_error());
-        if (strstr(msg, "nvalid data"))   /* a web page, not a video */
+        if (S.opening_net && strstr(msg, "nvalid data"))   /* a web page, not a video */
             snprintf(msg, sizeof(msg), "%s: that's a web page, not a video. yt-dlp gives the video's own "
                      "address: see " APP "'s Help.", name);
         lg("couldn't open: %s", msg);

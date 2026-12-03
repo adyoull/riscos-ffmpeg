@@ -161,6 +161,7 @@ struct ReelCore {
     pthread_mutex_t setup_lock;
     int setup_state;                   /* 0 not started, 1 running, 2 done, -1 failed */
     int setup_started;                 /* (the thread to be joined) */
+    char *async_url, *async_audio_url; /* a file opened by that thread too (its probing reads and decodes) */
     double lpts[2];                    /* local file + separate sound: the last packet */
     int leof[2];                       /* read from each, and which have ended */
     int vs, as;                        /* stream indexes, -1 = none */
@@ -1440,10 +1441,25 @@ static void index_note(ReelCore *v);
 /* The video's decoder set up on a thread of reelcore's own on the
    program's core (it makes SWIs: hevcdec claims its frames' pages); the
    caller's thread only asks how it's going (setup_poll) until it's done */
+static int open_file_inputs(ReelCore *v, const ReelCoreSource *src);
+
+/* What the thread does: a file's inputs opened first (REELCORE_ASYNC: the
+   probing reads and decodes a little, a second at 4K), then the video's
+   decoder */
+static int setup_async(ReelCore *v)
+{
+    if (v->async_url) {
+        ReelCoreSource src = { v->async_url, v->async_audio_url, NULL, NULL, NULL };
+        if (open_file_inputs(v, &src) < 0)
+            return -1;
+    }
+    return setup_video(v);
+}
+
 static void *setup_thread(void *arg)
 {
     ReelCore *v = arg;
-    int r = setup_video(v);
+    int r = setup_async(v);
     pthread_mutex_lock(&v->setup_lock);
     v->setup_state = r < 0 ? -1 : 2;
     pthread_mutex_unlock(&v->setup_lock);
@@ -1474,7 +1490,7 @@ static int setup_poll(ReelCore *v)
             }
             pthread_mutex_destroy(&v->setup_lock);
         }
-        v->setup_state = setup_video(v) < 0 ? -1 : 2;
+        v->setup_state = setup_async(v) < 0 ? -1 : 2;
     } else if (v->setup_started) {
         pthread_mutex_lock(&v->setup_lock);
         state = v->setup_state;
@@ -1946,7 +1962,6 @@ ReelCore *reelcore_open_io(const ReelCoreIO *video, const ReelCoreIO *audio, int
 ReelCore *reelcore_open_source(const ReelCoreSource *src, int flags)
 {
     ReelCore *v;
-    int ret;
 
     if (!src || !src->url) {
         set_error("%s", "nothing to open");
@@ -1970,20 +1985,17 @@ ReelCore *reelcore_open_source(const ReelCoreSource *src, int flags)
         return net_start(v, flags);
     }
 
-    /* a file: opened here, read here */
-    if ((ret = open_input(v, &v->fmt, src->url, src)) < 0) {
-        open_error("the file", ret);
-        goto fail;
-    }
-    if (src->audio_url && (ret = open_input(v, &v->afmt, src->audio_url, src)) < 0) {
-        open_error("the sound", ret);
-        goto fail;
-    }
-    if (select_streams(v) < 0)
-        goto fail;
-    if (flags & REELCORE_ASYNC)            /* the decoders on a thread: reelcore_update says when */
+    /* a file: read here; with REELCORE_ASYNC opened by a thread of
+       reelcore's (reelcore_update says when it's open), else here */
+    if (flags & REELCORE_ASYNC) {
+        if (!(v->async_url = av_strdup(src->url)) ||
+            (src->audio_url && !(v->async_audio_url = av_strdup(src->audio_url)))) {
+            set_error("%s", "no memory");
+            goto fail;
+        }
         return v;
-    if (setup_decoders(v) < 0)
+    }
+    if (open_file_inputs(v, src) < 0 || setup_decoders(v) < 0)
         goto fail;
     core_ready(v);
     index_note(v);
@@ -1992,6 +2004,22 @@ ReelCore *reelcore_open_source(const ReelCoreSource *src, int flags)
 fail:
     reelcore_close(v);
     return NULL;
+}
+
+/* A file's input (and the sound's, if it's another file) opened, and its
+   streams chosen */
+static int open_file_inputs(ReelCore *v, const ReelCoreSource *src)
+{
+    int ret;
+    if ((ret = open_input(v, &v->fmt, src->url, src)) < 0) {
+        open_error("the file", ret);
+        return -1;
+    }
+    if (src->audio_url && (ret = open_input(v, &v->afmt, src->audio_url, src)) < 0) {
+        open_error("the sound", ret);
+        return -1;
+    }
+    return select_streams(v);
 }
 
 ReelCore *reelcore_open(const char *url, int flags)
@@ -2133,6 +2161,8 @@ void reelcore_close(ReelCore *v)
     if (!v)
         return;
     setup_join(v);                         /* (a set-up under way finishes first: it can't be stopped) */
+    av_freep(&v->async_url);
+    av_freep(&v->async_audio_url);
     if (v->net) {
         struct Net *n = v->net;
         if (n->started) {

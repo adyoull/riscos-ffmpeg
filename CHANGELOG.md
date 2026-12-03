@@ -11,10 +11,11 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   its frames as it opens, 2-3 s for a 4K file, which held the desktop that
   long), and what was playing carries on meanwhile. "Opening" shows if it
   takes more than 0.3 s.
-  - **reelcore:** `REELCORE_ASYNC` now applies to files too: the input is
-    opened at once, the video decoder set up on a thread on the program's
-    core, then the sound and the clock on the caller's thread at
-    `REELCORE_READY`. `reelcore_close()` meanwhile waits for the set-up.
+  - **reelcore:** `REELCORE_ASYNC` now applies to files too: the input
+    opened (its probing reads and decodes a little: a second at 4K) and
+    the video decoder set up by a thread on the program's core, then the
+    sound and the clock on the caller's thread at `REELCORE_READY`.
+    `reelcore_close()` meanwhile waits for the set-up.
   - **Tests:** vc_test opens a file with a decoder 0.3 s slow to open:
     the call returns at once, `REELCORE_OPENING` meanwhile, the decoder
     opened on another thread, then it plays; closed while opening, it
