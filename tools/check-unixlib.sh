@@ -24,12 +24,20 @@ bad=0
 # build in has it. 5.0.3.11/12 over 5.0.3.10: __thread one per thread, no
 # deaths when memcpy or setjmp first touch a stack page, faster string
 # functions, sysconf(_SC_NPROCESSORS_ONLN) 1 (or UnixLib$Processors).
-UNIXLIB_SHA256=${UNIXLIB_SHA256:-df399f0418bf4406eda8c9d935fb67f1206ef67db300f3ffd300fd982d225e07}
+# A test build on another toolchain (riscos-crossdev 1.15-mwcN, a UnixLib
+# release candidate) names its library's sha256 in UNIXLIB_SHA256.
+RELEASE_SHA256=df399f0418bf4406eda8c9d935fb67f1206ef67db300f3ffd300fd982d225e07
+UNIXLIB_SHA256=${UNIXLIB_SHA256:-$RELEASE_SHA256}
+if [ "$UNIXLIB_SHA256" = "$RELEASE_SHA256" ]; then
+  WANT="riscos-crossdev 1.14's libunixlib.a, UnixLib 5.0.3.12"
+else
+  WANT="the libunixlib.a UNIXLIB_SHA256 names"
+fi
 LIB=$(${CROSS}gcc -print-file-name=libunixlib.a 2>/dev/null)
 if [ -f "$LIB" ] && [ "$(sha256sum "$LIB" | cut -d' ' -f1)" != "$UNIXLIB_SHA256" ]; then
-  echo "$LIB: not riscos-crossdev 1.14's libunixlib.a, UnixLib 5.0.3.12 (sha256 df399f04...)" >&2; bad=1
+  echo "$LIB: not $WANT (sha256 $(printf %.8s "$UNIXLIB_SHA256")...)" >&2; bad=1
 elif [ -f "$LIB" ]; then
-  echo "  the toolchain's libunixlib.a: UnixLib 5.0.3.12 (riscos-crossdev 1.14)"
+  echo "  the toolchain's libunixlib.a: $WANT (sha256 $(printf %.8s "$UNIXLIB_SHA256")...)"
 fi
 for f in "$@"; do
   if ! ${CROSS}nm "$f" 2>/dev/null | grep -q ' __pthread_call_every_code$'; then

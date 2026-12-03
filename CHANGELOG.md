@@ -5,6 +5,12 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Test builds on riscos-crossdev 1.15-mwc1** (UnixLib 5.0.3.13-rc18's
+  library, headers and start files from one source, the MWC calls
+  declared), instead of crossdev 1.14 with an rc's library swapped in.
+  Every file reads `errno` through `__errno_location` (a worker thread's
+  own). `tools/check-unixlib.sh` names a test toolchain's library by the
+  `UNIXLIB_SHA256` given.
 - **Reel and ReelEGL: the desktop keeps going while a file opens.** A file
   is opened in the background, as addresses already were: its video
   decoder is set up by a thread of reelcore's (the Pi 4's HEVC block makes
