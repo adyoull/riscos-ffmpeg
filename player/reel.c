@@ -269,6 +269,10 @@ static struct {
     EGLConfig cfg;
     EGLSurface surf;                    /* work area surface, or the whole screen */
     int surf_w, surf_h, surf_full, surf_scale;
+    int surf_shown_w, surf_shown_h;     /* a render-size surface (surf_w x surf_h) shown this size, else 0 */
+    int surf_swaps, surf_presented;     /* its swaps so far, and whether the GPU presents it */
+    int no_render_size;                 /* render-size work area surfaces: 1 EGL refuses them, 2 not
+                                           presented here (the CPU would stretch), 3 APP$NoRenderSize */
 #endif
     int wscale;                         /* ReelEGL on a 180 dpi (EX0 EY0) desktop: each video pixel 2x2
                                            (EGL's window scale), so the picture is the size the desktop's
@@ -779,6 +783,11 @@ static void sprite_plot(int x, int y1, const box_t *clip)
    into screen memory (no plot; can tear). Only one surface exists at a
    time: switching to or from the mini player makes it again. */
 
+#ifndef EGL_PRESENT_RISCOS
+#define EGL_PRESENT_RISCOS 0x3FFD
+#endif
+#define GP_CHECK_SWAPS 3                /* swaps before asking whether the GPU itself shows them */
+
 static int egl_init(void)
 {
     static const EGLint attr[] = {
@@ -810,22 +819,56 @@ static void surf_free(void)
         eglDestroySurface(S.dpy, S.surf);
     S.surf = EGL_NO_SURFACE;
     spw.ready = 0;
-    S.surf_w = S.surf_h = 0;
+    S.surf_w = S.surf_h = S.surf_shown_w = S.surf_shown_h = 0;
+    S.surf_swaps = S.surf_presented = 0;
     S.have_frame = 0;
+}
+
+/* A work area surface smaller than it's shown (riscos-mesa 20.3.5-29:
+   EGL_RENDER_WIDTH/HEIGHT_RISCOS on a work area surface), where the
+   picture would be enlarged: the frame converted at the video's own size
+   and the GPU's present stretching it to the W x H picture area, rather
+   than the processor scaling it (30 ms against 2 for 640x360 shown 2x on
+   an i.MX6, riscos-mesa's question). The surface keeps the area's shape, so
+   the picture is placed in it (bars, Fill's crop) as in the area. 0 where
+   the picture isn't enlarged, or render sizes aren't wanted. */
+static int render_size_for(int w, int h, int *rw, int *rh)
+{
+    int x, y, pw, ph, vw, vh;
+    double fx, fy;
+    if (S.no_render_size || !S.v || (vw = reelcore_width(S.v)) <= 0 || (vh = reelcore_height(S.v)) <= 0 ||
+        reelcore_place(S.v, w, h, pic_flags_of[S.pic_mode], &x, &y, &pw, &ph) < 0 || pw <= 0 || ph <= 0)
+        return 0;
+    fx = pw > vw ? (double)vw / pw : 1;
+    fy = ph > vh ? (double)vh / ph : 1;
+    if (fx >= 1 && fy >= 1)
+        return 0;
+    *rw = (int)(w * fx + 0.5);
+    *rh = (int)(h * fy + 0.5);
+    if (*rw < 1) *rw = 1;
+    if (*rh < 1) *rh = 1;
+    return 1;
 }
 
 static void surf_make(int w, int h, int full)
 {
-    EGLint attr[14], *a = attr;
-    int sc = full ? 1 : S.wscale > 1 ? S.wscale : 1;
+    EGLint attr[16], *a = attr;
+    int sc = full ? 1 : S.wscale > 1 ? S.wscale : 1, rw = 0, rh = 0;
+    int render = !full && render_size_for(w, h, &rw, &rh);
     /* (the window scale: a surface 1/scale the picture area's size, shown
        scale x scale by EGL's plot or the overlay: converting costs no
-       more than at 90 dpi. Not full screen: EGL doesn't scale that.) */
+       more than at 90 dpi. Not full screen: EGL doesn't scale that. A
+       render size does it instead: the 2x2 is an enlargement) */
+    if (render)
+        sc = 1;
     w /= sc;
     h /= sc;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    if (S.surf != EGL_NO_SURFACE && S.surf_w == w && S.surf_h == h && S.surf_full == full && S.surf_scale == sc)
+    if (!render)
+        rw = w, rh = h;
+    if (S.surf != EGL_NO_SURFACE && S.surf_w == rw && S.surf_h == rh && S.surf_full == full && S.surf_scale == sc &&
+        S.surf_shown_w == (render ? w : 0) && S.surf_shown_h == (render ? h : 0))
         return;
     surf_free();
     if (egl_init() < 0)
@@ -839,7 +882,10 @@ static void surf_make(int w, int h, int full)
         *a++ = EGL_WORK_AREA_Y_RISCOS; *a++ = 0;
         *a++ = EGL_WORK_AREA_WIDTH_RISCOS; *a++ = w;
         *a++ = EGL_WORK_AREA_HEIGHT_RISCOS; *a++ = h;
-        if (sc > 1) {
+        if (render) {
+            *a++ = EGL_RENDER_WIDTH_RISCOS; *a++ = rw;
+            *a++ = EGL_RENDER_HEIGHT_RISCOS; *a++ = rh;
+        } else if (sc > 1) {
             *a++ = EGL_WINDOW_SCALE_RISCOS; *a++ = sc;
         }
     }
@@ -847,19 +893,56 @@ static void surf_make(int w, int h, int full)
     S.surf = eglCreateWindowSurface(S.dpy, S.cfg,
                                     full ? EGL_RISCOS_SCREEN_WINDOW : (EGLNativeWindowType)(intptr_t)S.win, attr);
     if (S.surf == EGL_NO_SURFACE) {
+        EGLint e = eglGetError();
         char msg[80];
-        snprintf(msg, sizeof(msg), "eglCreateWindowSurface failed (0x%x).", eglGetError());
+        if (render) {                   /* (riscos-mesa before 20.3.5-29: EGL_BAD_ATTRIBUTE) */
+            lg("EGL: no render size on a work area surface (0x%x): the picture converted at the window's size", e);
+            S.no_render_size = 1;
+            surf_make(w * sc, h * sc, full);
+            return;
+        }
+        snprintf(msg, sizeof(msg), "eglCreateWindowSurface failed (0x%x).", e);
         report(msg);
         return;
     }
     if (full)
         eglSwapInterval(S.dpy, S.vsync ? 1 : 0);
-    lg("EGL surface %dx%d, %s%s", w, h, !full ? "work area" : !S.vsync ? "screen, direct (single buffer)" : "screen, vsync",
-       sc > 1 ? ", each pixel shown 2x2 (180 dpi desktop)" : "");
-    S.surf_w = w;
-    S.surf_h = h;
+    if (render)
+        lg("EGL surface %dx%d, work area, shown %dx%d (the GPU's present scales it, where it presents)", rw, rh, w, h);
+    else
+        lg("EGL surface %dx%d, %s%s", w, h, !full ? "work area" : !S.vsync ? "screen, direct (single buffer)" : "screen, vsync",
+           sc > 1 ? ", each pixel shown 2x2 (180 dpi desktop)" : "");
+    S.surf_w = rw;
+    S.surf_h = rh;
+    S.surf_shown_w = render ? w : 0;
+    S.surf_shown_h = render ? h : 0;
     S.surf_full = full;
     S.surf_scale = sc;
+}
+
+static void pic_remake(void);
+static void pic_refresh(void);
+
+/* After a swap of the picture's surface: a render-size one is checked once,
+   after a few, for whether the GPU presents it (EGL_PRESENT_RISCOS); if
+   not, the processor's plot would stretch it, which costs as much as
+   converting at the window's size or more, so the surface is made the old
+   way */
+static void surf_swapped(void)
+{
+    EGLint presented = EGL_FALSE;
+    if (!S.surf_shown_w || S.surf_presented || ++S.surf_swaps < GP_CHECK_SWAPS)
+        return;
+    eglQuerySurface(S.dpy, S.surf, EGL_PRESENT_RISCOS, &presented);
+    if (presented == EGL_TRUE) {
+        S.surf_presented = 1;
+        lg("EGL: the GPU presents the picture (%dx%d shown %dx%d)", S.surf_w, S.surf_h, S.surf_shown_w, S.surf_shown_h);
+        return;
+    }
+    lg("EGL: the picture isn't presented by the GPU here: converted at the window's size");
+    S.no_render_size = 2;
+    pic_remake();
+    pic_refresh();
 }
 
 /* ---- GPU presentation (ReelEGL) -------------------------------------------
@@ -889,10 +972,6 @@ static void surf_make(int w, int h, int full)
    frames (frames read back and plotted would be slower than before); the
    log says why. Switching it on again tries again. */
 
-#ifndef EGL_PRESENT_RISCOS
-#define EGL_PRESENT_RISCOS 0x3FFD
-#endif
-#define GP_CHECK_SWAPS 3                /* swaps before asking whether the GPU itself shows them */
 
 static struct {
     int want;                           /* the choice (menu, Choices) */
@@ -1296,6 +1375,7 @@ static void pic_refresh(void)
         eglSwapBuffers(S.dpy, S.surf);
         S.have_frame = 1;
         S.ov_pending = 0;               /* (a picture left for the refresh: shown now, not swapped again) */
+        surf_swapped();
     }
 #else
     sprite_draw_frame();
@@ -4784,6 +4864,10 @@ static void set_pic_mode(int mode)
 {
     S.pic_mode = mode;
     lg("picture: %s", pic_names[mode]);
+#ifdef REEL_EGL
+    if (!S.fullscreen && S.surf != EGL_NO_SURFACE)
+        pic_remake();                   /* (a render-size surface: its size depends on how the picture is placed) */
+#endif
     pic_refresh();
     force_redraw(S.fullscreen ? S.full : S.win, 0, -8192, 8192, 0);
 }
@@ -5634,6 +5718,10 @@ int reel_main(int argc, char **argv)
     S.mini_bottom = -1;
     S.nosleep = getenv(APP "$NoSleep") != NULL;
     S.vsync = getenv(APP "$NoVsync") == NULL;
+#ifdef REEL_EGL
+    if (getenv(APP "$NoRenderSize"))     /* (to compare: converted at the window's size, as before) */
+        S.no_render_size = 3;
+#endif
     S.vol = 1;
     S.hw_accel = 1;
     r.r[0] = 380;
@@ -5873,6 +5961,15 @@ int reel_test_surface(int *w, int *h, int *full)
 {
     *w = S.surf_w; *h = S.surf_h; *full = S.surf_full;
     return S.surf != EGL_NO_SURFACE;
+}
+/* a render-size surface: the size it's shown at (0 if it isn't one), whether
+   the GPU presents it; S.no_render_size; reset: render sizes tried again */
+int reel_test_render(int *shown_w, int *shown_h, int *presented, int reset)
+{
+    if (reset)
+        S.no_render_size = 0;
+    *shown_w = S.surf_shown_w; *shown_h = S.surf_shown_h; *presented = S.surf_presented;
+    return S.no_render_size;
 }
 #else
 const uint8_t *reel_test_sprite(int *w, int *h, int *rows)

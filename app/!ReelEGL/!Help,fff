@@ -18,6 +18,14 @@ How it draws
   controls are ordinary Wimp icons. Each frame is converted by swscale
   straight into the surface (EGL_KHR_lock_surface) and eglSwapBuffers
   shows it; redraws plot it with eglPlotSurfaceRISCOS.
+  With !MesaLibs 20.3.5-29 or later, where the GPU shows such pictures
+  itself (RISC3D: V3DRender on a Pi 4, EtnaRender on an ARMX6), a picture
+  shown bigger than the video is converted at the video's own size and
+  the GPU enlarges it: on an ARMX6, converting 640x360 shown at twice
+  its size takes about 2 ms a picture instead of 30. Where the GPU doesn't show
+  it, ReelEGL converts at the window's size as before; the log says
+  which. *Set ReelEGL$NoRenderSize 1 always converts at the window's
+  size, to compare.
 - Full screen uses EGL's whole-screen surface. With Vsync (full screen)
   ticked (the window menu; the default) EGL plots each picture after
   waiting for the screen's refresh (eglSwapInterval 1): no tearing.

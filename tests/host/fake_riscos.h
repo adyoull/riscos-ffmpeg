@@ -13,6 +13,7 @@ extern int fake_window_scale, fake_surf_scale;
 extern int fake_gpu, fake_present, fake_gpu_win, fake_gpu_w, fake_gpu_h, fake_gpu_swaps, fake_gpu_scale;
 extern int fake_egl_redraws, fake_gpu_surfaces, fake_ctx_current, fake_contexts;
 extern int fake_gpu_plots, fake_present_wa, fake_gpu_wa, fake_gpu_wa_w, fake_gpu_wa_h;
+extern int fake_render_size_ok, fake_render_w, fake_render_h, fake_lock_present;
 extern void (*fake_gpu_size)(int win, int *w, int *h);
 extern int fake_video_draws, fake_video_bad, fake_video_w, fake_video_h, fake_video_fail, fake_videos;
 #endif

@@ -5,6 +5,19 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **ReelEGL: an enlarged picture scaled by the GPU** (riscos-mesa
+  20.3.5-29's lock_surface present). Where the picture is shown bigger
+  than the video, its work area surface is made at the video's size
+  (EGL_RENDER_WIDTH/HEIGHT_RISCOS, the picture area's shape) and EGL
+  shows it at the picture area's size: the frame is converted without
+  scaling, and the GPU's present stretches it. On riscos-mesa's figures
+  from the ARMX6, converting 640x360 shown 2x took 30 ms against 2. If
+  the GPU doesn't present it after 3 frames (EGL_PRESENT_RISCOS), or an
+  older EGL refuses the attributes, the surface is made at the area's
+  size as before. `ReelEGL$NoRenderSize` turns it off. The picture
+  modes remake the surface. Tests: reelegl_test with a fake EGL that
+  takes render sizes (refused by default, as an older one), presented and
+  not.
 - **Test builds on riscos-crossdev 1.15-mwc1** (UnixLib 5.0.3.13-rc18's
   library, headers and start files from one source, the MWC calls
   declared), instead of crossdev 1.14 with an rc's library swapped in.

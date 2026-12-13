@@ -121,7 +121,9 @@ EGLBoolean eglMakeCurrent(EGLDisplay d, EGLSurface dr, EGLSurface rd, EGLContext
 }
 #endif
 EGLBoolean eglTerminate(EGLDisplay d) { return EGL_TRUE; }
-EGLint eglGetError(void) { return EGL_SUCCESS; }
+/* the last error (eglGetError), cleared as it's read */
+static EGLint fake_egl_error = EGL_SUCCESS;
+EGLint eglGetError(void) { EGLint e = fake_egl_error; fake_egl_error = EGL_SUCCESS; return e; }
 EGLBoolean eglChooseConfig(EGLDisplay d, const EGLint *a, EGLConfig *c, EGLint n, EGLint *num)
 {
     for (const EGLint *q = a; *q != EGL_NONE; q += 2)
@@ -142,6 +144,10 @@ EGLBoolean eglGetConfigAttrib(EGLDisplay d, EGLConfig c, EGLint attr, EGLint *v)
 /* riscos-mesa 20.3.5-16: the window scale EGL would choose (2 on a 180
    dpi desktop), and the one the last surface was made with */
 int fake_window_scale = 1, fake_surf_scale = 1;
+/* riscos-mesa 20.3.5-29: a render size on a work area surface (refused with
+   EGL_BAD_ATTRIBUTE before), the last surface's (0: none), and whether the
+   GPU's present shows a lock_surface picture (EGL_PRESENT_RISCOS) */
+int fake_render_size_ok, fake_render_w, fake_render_h, fake_lock_present;
 EGLint eglWindowScaleRISCOS(EGLDisplay d, EGLint w, EGLint h) { return fake_window_scale; }
 EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, EGLNativeWindowType w, const EGLint *a)
 {
@@ -158,6 +164,7 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, EGLNativeWindowType
         fake_gpu_win = (int)(long)w;
         return (EGLSurface)3;
     }
+    int rw = 0, rh = 0;
     fake_render_buffer = 0;
     fake_surf_scale = 1;
     fake_wa[0] = fake_wa[1] = fake_wa[2] = fake_wa[3] = -1;
@@ -166,10 +173,19 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, EGLNativeWindowType
         if (a[0] >= EGL_WORK_AREA_X_RISCOS && a[0] <= EGL_WORK_AREA_HEIGHT_RISCOS)
             fake_wa[a[0] - EGL_WORK_AREA_X_RISCOS] = a[1];
         if (a[0] == EGL_WINDOW_SCALE_RISCOS) fake_surf_scale = a[1];
+        if (a[0] == EGL_RENDER_WIDTH_RISCOS) rw = a[1];
+        if (a[0] == EGL_RENDER_HEIGHT_RISCOS) rh = a[1];
+    }
+    if ((rw || rh) && (!fake_render_size_ok || fake_wa[2] <= 0 || rw < 1 || rh < 1 || fake_surf_scale != 1)) {
+        fake_egl_error = EGL_BAD_ATTRIBUTE;
+        return EGL_NO_SURFACE;
     }
     if (mem) return EGL_NO_SURFACE;                   /* the fake keeps one surface */
+    fake_render_w = rw;
+    fake_render_h = rh;
     fake_surfaces++;
     if ((long)w == -1)          { fake_surf_w = fake_scr_w; fake_surf_h = fake_scr_h; }
+    else if (rw)                { fake_surf_w = rw; fake_surf_h = rh; }   /* (shown fake_wa[2] x fake_wa[3]) */
     else if (fake_wa[2] > 0)    { fake_surf_w = fake_wa[2]; fake_surf_h = fake_wa[3]; }
     else                        { fake_surf_w = fake_win_w; fake_surf_h = fake_win_h; }
     fake_surf_pitch = fake_surf_w * 4;
@@ -206,6 +222,7 @@ EGLBoolean eglQuerySurface(EGLDisplay d, EGLSurface s, EGLint attr, EGLint *v)
     case EGL_BITMAP_PITCH_KHR:   *v = fake_surf_pitch; break;
     case EGL_WIDTH:              *v = fake_surf_w; break;
     case EGL_HEIGHT:             *v = fake_surf_h; break;
+    case 0x3FFD:                 *v = fake_lock_present ? EGL_TRUE : EGL_FALSE; break;   /* (EGL_PRESENT_RISCOS) */
     case EGL_BITMAP_PIXEL_BLUE_OFFSET_KHR: *v = fake_visual == 0x4000 ? 0 : 16; break;
     default:                     *v = 0;
     }

@@ -39,6 +39,7 @@ int reel_test_opening_file(void);
 #include "fake_riscos.h"
 #include <EGL/egl.h>
 int reel_test_surface(int *w, int *h, int *full);
+int reel_test_render(int *shown_w, int *shown_h, int *presented, int reset);
 static const uint8_t *reel_test_sprite(int *w, int *h, int *rows)
 {
     int full;
@@ -224,7 +225,7 @@ static int script(int *b)
 /* the phases after the first drop */
 enum { P_PLAY1, P_VOLUME, P_SPEED, P_SPEEDPLAY, P_SPEEDBACK, P_PICFILL, P_PICFIT, P_DEINT, P_FAST, P_AB, P_ABPLAY, P_ABOFF,
        P_INFO, P_INFOPLAY, P_INFOCLOSE, P_PANEL, P_PANELOFF, P_PAUSE, P_PAUSED, P_RESUME, P_PLAY2, P_SEEKBAR, P_PLAY3, P_FULL, P_PLAYFULL, P_PTRHIDE,
-       P_FULLWAIT, P_LOGFLUSH, P_VSYNCOFF, P_UNFULL, P_RESIZE, P_GRIP, P_SIZEHALF, P_SIZEFIT, P_SIZEACTUAL, P_SIZE180, P_PLAY4, P_DROP2, P_PLAY5, P_LIST,
+       P_FULLWAIT, P_LOGFLUSH, P_VSYNCOFF, P_UNFULL, P_RESIZE, P_RENDER, P_GRIP, P_SIZEHALF, P_SIZEFIT, P_SIZEACTUAL, P_SIZE180, P_PLAY4, P_DROP2, P_PLAY5, P_LIST,
        P_MINI, P_MINIPLAY, P_ONTOP, P_MINIMOVE, P_MINIGRIP, P_MINIBACK, P_DIR, P_OPEN_OTHER, P_OPEN_VIDEO, P_PLAY6, P_SUBDROP, P_SUBHIDE, P_SUBSHOW, P_SUBNEXT, P_STEP, P_STEPPLAY, P_OVLREFUSE, P_OVLMODE, P_OVLPLAY, P_OVLWAIT, P_OVLREDRAW, P_OVLCOVER, P_OVLUNCOVER,
        P_OVLPAUSE, P_OVLRESUME, P_OVLFEWER, P_OVLEGLOFF, P_OVLOFF,
        P_GPUON, P_GPUWAPLAY, P_GPUOLDMESA, P_GPUPLAY, P_GPUCLICK, P_GPUREDRAW, P_GPUFULL, P_GPUFULLREDRAW, P_GPUUNFULL, P_GPUNOPRES, P_GPUOFF, P_URL, P_URLOPENING, P_URLPLAY, P_CLOSE, P_URLFILE,
@@ -762,9 +763,69 @@ static int next_event(int *b)
                 CHECK(rows * w * 4 >= 1024 * 1024, "sprite not padded to 1 MB (%d rows)", rows);
 #else
                 CHECK(fake_wa[2] == 500 && fake_wa[3] == 318 && fake_surfaces == 1, "work area surface %dx%d", fake_wa[2], fake_wa[3]);
+                {   /* (the picture enlarged: a render size asked for, refused by an EGL before 20.3.5-29) */
+                    int sw, sh, pr, why = reel_test_render(&sw, &sh, &pr, 0);
+                    CHECK(why == 1 && sw == 0 && fake_render_w == 0, "older EGL: render size refused %d, shown %d (want 1, 0)",
+                          why, sw);
+                }
 #endif
             }
             break;
+#ifdef REEL_EGL
+        case P_RENDER: {
+            /* riscos-mesa 20.3.5-29: the enlarged picture converted at the
+               video's size into a render-size work area surface, shown at
+               the picture area's size by the GPU's present; where it isn't
+               presented, made again at the area's size */
+            static const int area_w[2] = { 600, 650 };
+            int k = phase_step < 14 ? 0 : 1;
+            if (phase_step == 0 || phase_step == 14) {
+                int sw, sh, pr;
+                fake_render_size_ok = 1;
+                fake_lock_present = !k;
+                reel_test_render(&sw, &sh, &pr, 1);
+                phase_step++;
+                memcpy(b, st(WIN), 36);
+                b[3] = b[1] + area_w[k] * 2;
+                b[2] = b[4] - 700;                                    /* (picture area 318 high) */
+                return 2;
+            }
+            if (phase_step == 15) {                                   /* (the file has ended by now: Left, 10 s back) */
+                phase_step++;
+                key_event(b, WIN, 0x18C);
+                return 8;
+            }
+            if (phase_step != 13 && phase_step != 28) { phase_step++; fake_time += 0.02; return 0; }
+            {
+                int w, h, full, sw, sh, pr, why = reel_test_render(&sw, &sh, &pr, 0);
+                ReelCore *vv = reel_test_video();
+                reel_test_surface(&w, &h, &full);
+                if (!k) {
+                    printf("  render size: surface %dx%d shown %dx%d (video %dx%d), presented %d\n", w, h, sw, sh,
+                           reelcore_width(vv), reelcore_height(vv), pr);
+                    CHECK(sw == area_w[0] && sh == 318 && fake_wa[2] == area_w[0] && fake_wa[3] == 318 &&
+                          h == reelcore_height(vv) && w >= reelcore_width(vv) && w < area_w[0] * 6 / 10 &&
+                          fake_render_w == w && fake_render_h == h && pr == 1 && why == 0,
+                          "render size: surface %dx%d (render %dx%d) shown %dx%d (work area %dx%d), presented %d, why %d "
+                          "(want the video's height, the area's shape, shown %dx318, presented)", w, h, fake_render_w,
+                          fake_render_h, sw, sh, fake_wa[2], fake_wa[3], pr, why, area_w[0]);
+                    check_picture("render size");
+                    phase_step++;
+                    return 0;
+                }
+                printf("  not presented: surface %dx%d, render size %dx%d, why %d\n", w, h, fake_render_w, fake_render_h, why);
+                CHECK(why == 2 && sw == 0 && fake_render_w == 0 && w == area_w[1] && h == 318,
+                      "not presented: surface %dx%d, render %dx%d, why %d (want the area's %dx318, 2)", w, h, fake_render_w,
+                      fake_render_h, why, area_w[1]);
+                check_picture("render size not presented");
+                fake_render_size_ok = 0;                              /* (as an older EGL again from here) */
+            }
+            break;
+        }
+#else
+        case P_RENDER:
+            break;                                                    /* (Reel: no EGL) */
+#endif
         case P_GRIP:                                                  /* the grip: the Wimp's size drag */
             if (phase_step == 0) {
                 int vh = st(WIN)[4] - st(WIN)[2], vw = st(WIN)[3] - st(WIN)[1];
