@@ -11,6 +11,40 @@ H.264 on the VideoCore:
 | `include/hwhevcdec.h`, `include/hevc_ctrls.h`, `lib/libhevcdec.a` | hevcdec: the Pi 4's HEVC block (rpivid), driven directly from user mode, fed V4L2 stateless HEVC controls. GCCSDK GCC 10, ARMv7, hard float, NEON. |
 | `ffmpeg/0002-avcodec-hevc_hwdec.patch` | FFmpeg 5.1.10's `hevc_hwdec` hwaccel and decoder on top of hevcdec. Apply after 0001; it applies on top of riscos-ffmpeg's series too. |
 | `ffmpeg/0003-avcodec-h264_encvchiq.patch` | (0.2.12; renamed in 0.2.14) FFmpeg 5.1.10's `h264_encvchiq` encoder on top of vcenc. Apply after 0001, before or after 0002. |
+| `include/hwvideo.h`, `lib/libhwvideo.a` | (0.2.33) hwvideo: one interface over the hardware decoders, using the one this machine has. GCCSDK GCC 10, ARMv7, hard float. |
+| `ffmpeg/0004-avcodec-h264_reelhw.patch` | (0.2.33) FFmpeg 5.1.10's `h264_reelhw` decoder on top of hwvideo. Apply after 0001, before or after 0002 and 0003. |
+
+## hwvideo and h264_reelhw (0.2.33)
+
+`h264_reelhw` decodes H.264 on whichever hardware decoder the machine has,
+so a program asks for one decoder and needn't know which:
+
+| Machine | Decoder used |
+|---|---|
+| Raspberry Pi (VCHIQ) | the VideoCore (vcdec): the same as `h264_vchiq` |
+| R-Comp ARMX6 (i.MX6) | (0.2.34) the VPU (coda), when `ReelHWAccel$CODAFirmware` names NXP's `vpu_fw_imx6q` (not included: NXP's licence) |
+| Anything else | refused, so the caller uses `h264` |
+
+- **Configure:** `--enable-reelhw` (GPL), with the devkit's include and lib. Link `-lhwvideo -lhevcdec -lvcdec`.
+- **As `h264_vchiq`:** the same frames, refusals (AVERROR(ENOSYS) at open, so the caller can open `h264`), waiting and seeking.
+- **Options:**
+  - `backend`: `vcdec` or `coda`; empty means this machine's. The system variable `ReelHWAccel$Backend` does the same for any program.
+  - `zero_copy`: default on.
+  - `out_buffers`.
+  - `drop_before`: an int64 pts in the packets' time base. Pictures before it are decoded but not output; a flush forgets it until it's given again.
+- **The log** (`-v verbose`) says which decoder is used ("H.264 on vcdec (hwvideo 0.2)"), or why none could be ("No hardware H.264 decoder: vcdec: no VCHIQ module (not a Pi); coda: ReelHWAccel$CODAFirmware isn't set (NXP's vpu_fw_imx6q, on an ARMX6)").
+- **The ARMX6 (devkit 0.2.34, hwvideo 0.2):**
+  - **How it decodes:** packets go into the VPU's stream ring as they arrive. A picture is run when Linux's driver would run one: at the end of the stream, or with two access units queued and the stream more than 512 bytes past the first one's end.
+  - **Frames:** each comes from one of `out_buffers` picture buffers (default 6). Those buffers aren't cacheable yet, so reading a frame is slower than from a Pi's pools.
+  - **Limits:** one decoder at a time, up to 1920x1088. The firmware is loaded at open and the VPU stopped at close. It's polled for now; an interrupt module is to come.
+  - **Seeking:** a flush (a seek) ends the sequence and starts again at the next keyframe with its SPS.
+- **`h264_vchiq` stays** as it is, for programs that ask for the VideoCore by name.
+- **hwvideo on its own:**
+  - `hwvideo_probe` and `hwvideo_open` choose the backend.
+  - Stream decoders use `hwvideo_send` and `hwvideo_receive`.
+  - Frames from any decoder are read with `hwvideo_frame_*`: done, prepare, to I420 whole or halved, 16-bit, the planes in place, release.
+  - The HEVC block is driven by FFmpeg's parser, so `hevc_hwdec` keeps its own API. `hwvideo_frame_from_hevcdec` hands its frames out the same way.
+  - See `hwvideo.h`.
 
 ## FFmpeg
 
@@ -124,7 +158,7 @@ cropping applied. Ask for it by name (`-c:v hevc_hwdec`, or
   - **Showing a frame without converting it:** `hevcdec_frame_export(d, f, &e)` gives the frame as a Linux dmabuf: `e.fd` (hevcdec's: valid until the decoder closes; don't close it), `e.drm_format` ('NV12', or 'P030' for 10-bit), `e.modifier` (`DRM_FORMAT_MOD_BROADCOM_SAND128_COL_HEIGHT(e.col_height)`), the frame's size and bytes. That's what rol-fb's overlay takes (ADDBUF with a modifier). On native RISC OS it gives HEVCDEC_UNSUPPORTED.
   - **A picture in one request (hevcdec 0.1.17, devkit 0.2.25):** all of a picture's slices go to Linux's rpivid together, in one buffer, with the slice parameters as an array, as Linux's own programs send them. That is one job per picture for the driver, and no copy of the slices inside it. If they don't fit one buffer, or the driver's control isn't an array, they go one slice per request as before. `hevcdec_config.slice_by_slice` forces the old way. `hevcdec_stats` has `lx_whole` and `lx_by_slice` at the end.
   - A driver that gives nothing back for 2 s stops the decoder ("Linux's rpivid gave nothing back"); close it and open another.
-- **Options:** `output_hw` (above), `drop_before` (above), `output_8bit` (default off; see 10-bit), `spare_frames` (0.2.15; free frames kept for reuse, more go back to RISC OS; 32 keeps them all, as before 0.2.15; default 8 since 0.2.27, 2 before: see below), `prealloc_frames` (0.2.28; default 0: frames made as the decoder opens rather than as the first pictures need them, since each claims its pages, about 0.2-0.3 s at 4K; made at `avcodec_open2` when the SPS is in the extradata, as in MP4 and Matroska, else at the first picture; kept, as `spare_frames`; a player passes the number it keeps ahead + 2), `pipelined` (default on: the block decodes while FFmpeg parses the next picture; one picture is held back, so output is a picture later) and `cached_frames` (default on: the block's frames are cacheable, cleaned and invalidated before conversion, about twice as quick to convert).
+- **Options:** `output_hw` (above), `drop_before` (above), `output_8bit` (default off; see 10-bit), `spare_frames` (0.2.15; free frames kept for reuse, more go back to RISC OS; 32 keeps them all, as before 0.2.15; default 8 since 0.2.27, 2 before: see below), `clear_frames` (0.2.32; default on: off makes the block's frames without clearing them first, which only a failed picture would show; on the Pi it saves little, since claiming the pages is most of the time), `prealloc_frames` (0.2.28; default 0: frames made as the decoder opens rather than as the first pictures need them, since each claims its pages, about 0.2-0.3 s at 4K; made at `avcodec_open2` when the SPS is in the extradata, as in MP4 and Matroska, else at the first picture; kept, as `spare_frames`; a player passes the number it keeps ahead + 2), `pipelined` (default on: the block decodes while FFmpeg parses the next picture; one picture is held back, so output is a picture later) and `cached_frames` (default on: the block's frames are cacheable, cleaned and invalidated before conversion, about twice as quick to convert).
 - **Threads:** the decoder runs FFmpeg's HEVC decoder single-threaded; the parallelism is the block's.
 - **Seeking:** `avcodec_flush_buffers` as for `hevc`.
 - **Header:** hevcdec's header is `hwhevcdec.h` (devkit 0.2.3; 0.2.2 called it `hevcdec.h`, which clashed with FFmpeg's own `libavcodec/hevcdec.h`). It comes from `-I<devkit>/include`.

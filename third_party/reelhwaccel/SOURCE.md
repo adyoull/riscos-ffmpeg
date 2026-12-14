@@ -14,6 +14,17 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.34, `riscos-reelhwaccel-devkit-0.2.34.tgz` (sha256
+  512637ad10e80697c5c55887cb6ab703db0a85ff9e911ea8b3a072b1121db8df, from
+  the devkit's dist/r80, before its GitHub release; includes 0.2.32 and
+  0.2.33): hwvideo 0.2 (`include/hwvideo.h`, `lib/libhwvideo.a`), one
+  interface over the hardware decoders, using the one the machine has:
+  the VideoCore (vcdec) on a Pi, the i.MX6's VPU (coda) on an ARMX6 when
+  `ReelHWAccel$CODAFirmware` names NXP's firmware. Patch 0033 is the
+  devkit's `ffmpeg/0004-avcodec-h264_reelhw.patch` (`h264_reelhw`;
+  `build-ffmpeg.sh` configures `--enable-reelhw` when hwvideo is here).
+  hevcdec 0.1.20 (0.2.32: `no_clear_frames`, not used by patch 0023,
+  which is unchanged, as are 0021 and 0027).
 - Devkit 0.2.31, `riscos-reelhwaccel-devkit-0.2.31.tgz` (sha256
   702e5440c9191c3381d92b76b10b3344885ea90e0793c7006687b94540b31184, from
   the devkit's dist/r71, before its GitHub release; includes 0.2.30):

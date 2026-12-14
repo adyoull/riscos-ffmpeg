@@ -67,7 +67,7 @@
 #include <stdint.h>
 #include "hevc_ctrls.h"
 
-#define HEVCDEC_VERSION "0.1.19"
+#define HEVCDEC_VERSION "0.1.20"
 
 #define HEVCDEC_OK           0
 #define HEVCDEC_ERROR       -1   /* hevcdec_error says why */
@@ -88,6 +88,10 @@ typedef struct {
     void *log_handle;
     int slice_by_slice;         /* (0.1.17, Linux's rpivid only) 1: one slice a request, as before 0.1.17,
                                    not a picture's slices in one */
+    int no_clear_frames;        /* (0.1.20, native RISC OS) 1: output frames aren't cleared when made. The
+                                   block writes every sample of a picture it decodes, so only a picture
+                                   that failed would show what the memory held before. Clearing a 4K
+                                   frame takes a large part of the time to make it */
 } hevcdec_config;
 
 typedef struct {

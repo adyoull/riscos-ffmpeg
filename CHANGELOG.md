@@ -5,6 +5,19 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **H.264 on whichever hardware decoder the machine has (h264_reelhw).**
+  riscos-reelhwaccel devkit 0.2.34: hwvideo and its FFmpeg decoder
+  `h264_reelhw` (patch 0033), which uses the Pi's VideoCore as
+  `h264_vchiq` does, and the ARMX6's i.MX6 VPU when
+  `ReelHWAccel$CODAFirmware` names NXP's firmware (which can't be shipped).
+  reelcore asks for `h264_reelhw` first, then `h264_vchiq` (a build
+  without hwvideo), then the ARM. Media info names the decoder used
+  ("VideoCore (h264_reelhw)", "i.MX6 VPU (h264_reelhw)"); the stats say
+  "i.MX6 VPU (hardware)" (`REELCORE_DECODER_IMX6_VPU`). A crash closes
+  hwvideo's decoders too. The devkit carries `libhwvideo.a` (link
+  `-lhwvideo -lvcdec -lhevcdec`). vc_test: `h264_reelhw` taken when it
+  opens (h264_vchiq not asked), h264_vchiq when it refuses
+  (mutation-checked: the order swapped).
 - **With no sound, the clock waits while a stream has nothing more.**
   When the timer is the clock (no sound output) and the stream has no
   packet yet and none is waiting to be decoded, the timer is held at the

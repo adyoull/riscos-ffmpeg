@@ -3456,6 +3456,8 @@ static const char *decoder_name(const ReelCoreStats *st, int longer)
     const char *who;
     if (st->decoder == REELCORE_DECODER_VIDEOCORE)
         return longer ? "VideoCore (hardware)" : "VideoCore";
+    if (st->decoder == REELCORE_DECODER_IMX6_VPU)
+        return longer ? "i.MX6 VPU (hardware)" : "VPU";
     if (st->decoder == REELCORE_DECODER_HEVC_BLOCK)
         return longer ? "HEVC block (hardware)" : "HEVC block";
     if (st->decoder == REELCORE_DECODER_ARM_AFTER)

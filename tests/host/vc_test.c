@@ -20,7 +20,11 @@
  *     picture, and never otherwise;
  *   - it fails part way (AVERROR_EXTERNAL from receive_frame, as when the
  *     VideoCore stops answering): reelcore goes on with h264 on the ARM,
- *     from where it was, to the end.
+ *     from where it was, to the end;
+ *   - h264_reelhw (patch 0033, any machine's hardware decoder) is asked
+ *     for first: taken when it opens (h264_vchiq not asked), h264_vchiq
+ *     when it refuses. (Absent from the host's FFmpeg otherwise, as from a
+ *     build without hwvideo.)
  * Media info says which decoder it is, and so do the stats (Reel's
  * picture panel and Media info's Decoded row).
  *
@@ -49,6 +53,8 @@ static int spare_frames = -1;                /* hevc_hwdec's spare_frames, as as
    runs a receive_frame decoder (h264_vchiq, hevc_hwdec) inside send_packet,
    so that's where a real one's error comes back first */
 static int fail_in_send;
+/* h264_reelhw's stand-in: 0 absent, 1 present, 2 present but refusing at open */
+static int reelhw_mode, asked_rhw, pending_refuse;
 static int output_hw = -1, vc_is_hevc, hw_live, to_i420_calls, to_half_calls, half_refused;
 static long conv_px, drawn_px;          /* output pixels the block converted; pixels drawn */
 static long cached_px;                  /* ... of them converted elsewhere than the caller's planes (cached memory) */
@@ -292,6 +298,12 @@ static void stash_clear(void)
 const AVCodec *__real_avcodec_find_decoder_by_name(const char *name);
 const AVCodec *__wrap_avcodec_find_decoder_by_name(const char *name)
 {
+    if (!strcmp(name, "h264_reelhw") && reelhw_mode) {
+        asked_rhw++;
+        pending = 1;                         /* plays h264_vchiq's part */
+        pending_refuse = reelhw_mode == 2;
+        return avcodec_find_decoder(AV_CODEC_ID_H264);
+    }
     if (!strcmp(name, "h264_vchiq")) {
         asked++;
         pending = 1;                         /* the next avcodec_open2 is "h264_vchiq" */
@@ -342,6 +354,10 @@ int __wrap_avcodec_open2(AVCodecContext *c, const AVCodec *codec, AVDictionary *
         }
         vc_is_hevc = pending == 2;
         pending = 0;
+        if (pending_refuse) {
+            pending_refuse = 0;
+            return AVERROR(ENOSYS);
+        }
         if (refuse_open)
             return AVERROR(ENOSYS);
         vc_ctx = c;
@@ -828,7 +844,7 @@ int main(int argc, char **argv)
     play(argv[1], 0, &a);
     printf("  refused at open: %u decoded, decoder %s\n", a.decoded, decoder_line(a.info));
     CHECK(asked == asked0 + 1 && a.end && a.decoded == ref.decoded && strstr(decoder_line(a.info), "h264, 1 thread") &&
-          strstr(last_log, "can't take this H.264"), "refused: asked %d, end %d, %u decoded, '%s'", asked - asked0, a.end, a.decoded,
+          strstr(last_log, "no hardware decoder can take this H.264"), "refused: asked %d, end %d, %u decoded, '%s'", asked - asked0, a.end, a.decoded,
           decoder_line(a.info));
     CHECK(a.decoder == REELCORE_DECODER_ARM, "refused: stats decoder %d", a.decoder);
     refuse_open = 0;
@@ -837,11 +853,31 @@ int main(int argc, char **argv)
     fail_after = 40;
     play(argv[1], 0, &a);
     printf("  failed at picture 40: %u decoded, %u shown, at %.2f s, decoder %s\n", a.decoded, a.shown, a.pos, decoder_line(a.info));
-    CHECK(fell_back == 1 && a.end && a.shown > ref.shown * 9 / 10 && strstr(decoder_line(a.info), "the VideoCore failed part way"),
+    CHECK(fell_back == 1 && a.end && a.shown > ref.shown * 9 / 10 && strstr(decoder_line(a.info), "the hardware decoder failed part way"),
           "failed part way: fell back %d, end %d, %u shown of %u, '%s'", fell_back, a.end, a.shown, ref.shown, decoder_line(a.info));
     CHECK(a.decoder_early == REELCORE_DECODER_VIDEOCORE && a.decoder == REELCORE_DECODER_ARM_AFTER,
           "failed part way: stats decoder %d, then %d", a.decoder_early, a.decoder);
     fail_after = -1;
+
+    /* h264_reelhw there: asked for first, and taken */
+    reelhw_mode = 1;
+    asked0 = asked;
+    play(argv[1], 0, &a);
+    printf("  h264_reelhw: %u decoded, decoder %s, asked %d (h264_vchiq %d)\n", a.decoded, decoder_line(a.info), asked_rhw,
+           asked - asked0);
+    CHECK(asked_rhw == 1 && asked == asked0 && a.end && a.decoded == ref.decoded &&
+          !strcmp(decoder_line(a.info), "hardware decoder (h264_reelhw)") && a.decoder == REELCORE_DECODER_VIDEOCORE,
+          "h264_reelhw: asked %d (h264_vchiq %d), end %d, %u decoded of %u, '%s', stats %d", asked_rhw, asked - asked0, a.end,
+          a.decoded, ref.decoded, decoder_line(a.info), a.decoder);
+    /* ... refusing: then h264_vchiq */
+    reelhw_mode = 2;
+    play(argv[1], 0, &a);
+    printf("  h264_reelhw refused: decoder %s, asked %d (h264_vchiq %d)\n", decoder_line(a.info), asked_rhw, asked - asked0);
+    CHECK(asked_rhw == 2 && asked == asked0 + 1 && a.end && a.decoded == ref.decoded &&
+          !strcmp(decoder_line(a.info), "VideoCore (h264_vchiq)"),
+          "h264_reelhw refused: asked %d (h264_vchiq %d), end %d, %u decoded, '%s'", asked_rhw, asked - asked0, a.end,
+          a.decoded, decoder_line(a.info));
+    reelhw_mode = 0;
 
     /* HEVC: the Pi 4's HEVC block (hevc_hwdec), the same way */
     if (argc > 2) {

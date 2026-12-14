@@ -26,6 +26,9 @@
 #ifdef REELCORE_HEVCDEC
 #include <hwhevcdec.h>                     /* the HEVC block's frames, converted when shown */
 #endif
+#ifdef REELCORE_HWVIDEO
+#include <hwvideo.h>                       /* (hwvideo_probe, hwvideo_close_all) */
+#endif
 #ifdef REELCORE_VCDEC
 #include <vcdec.h>                         /* (vcdec_close_all) */
 #endif
@@ -246,7 +249,10 @@ struct ReelCore {
     AVFilterContext *tempo_in, *tempo_out;
     AVFrame *tempo_frame;
     int fast;                          /* fast decoding: no deblocking filter */
-    int vc;                            /* the video decoded by the Pi's VideoCore (h264_vchiq) */
+    int vc;                            /* H.264 decoded in hardware: h264_reelhw (the VideoCore or the
+                                          ARMX6's VPU) or h264_vchiq (the VideoCore) */
+    char vc_name[48];                  /* ... which, for Media info and the log */
+    int vc_vpu;                        /* ... the i.MX6's VPU (not the VideoCore) */
     int vc_failed;                     /* ... which failed part way: the ARM's decoder from here on */
     /* the chosen streams themselves: the reader thread's av_read_frame can
        add streams (MPEG-TS, HLS), reallocating fmt->streams, while this
@@ -998,10 +1004,49 @@ static AVCodecContext *open_decoder(AVStream *st)
     return open_with(st, avcodec_find_decoder(st->codecpar->codec_id));
 }
 
-/* The video's decoder: for H.264, the Pi's VideoCore first (h264_vchiq,
-   riscos-reelhwaccel's vcdec), unless REELCORE_NO_VIDEOCORE. It refuses
-   streams it can't take (High 10, 4:2:2, over 1920x1088, 1080p with
-   gpu_mem under 128 MB, no VCHIQ), and builds without it don't have it:
+/* A hardware H.264 decoder (h264_reelhw or h264_vchiq), or NULL if it
+   refuses (NAME: which, as asked for). Its frames are the decoder's own picture buffers (zero copy):
+   enough of them for the pictures reelcore keeps (those decoded ahead,
+   the one shown, one coming in; the decoder keeps 3), else the extra ones
+   are copies. */
+static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *codec, const char *name)
+{
+    AVRational fr = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
+    int keep = pics_for(fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25) + 2;
+    AVDictionary *opts = NULL;
+    AVCodecContext *c;
+    const char *which = !strcmp(name, "h264_vchiq") ? "VideoCore" : "hardware decoder";
+    av_dict_set_int(&opts, "out_buffers", 3 + keep > 16 ? 16 : 3 + keep, 0);
+    c = open_with_opts(st, codec, &opts);
+    av_dict_free(&opts);
+    if (!c)
+        return NULL;
+#ifdef REELCORE_HWVIDEO
+    if (!strcmp(name, "h264_reelhw")) {
+        /* the one hwvideo chose (as h264_reelhw's open did) */
+        hwvideo_config hc;
+        hwvideo_caps caps;
+        hwvideo_config_init(&hc);
+        hc.codec = HWVIDEO_H264;
+        hc.width = st->codecpar->width;
+        hc.height = st->codecpar->height;
+        which = hwvideo_probe(&hc, &caps) != HWVIDEO_OK || !caps.name ? which
+              : !strcmp(caps.name, "vcdec") ? "VideoCore" : !strcmp(caps.name, "coda") ? "i.MX6 VPU" : caps.name;
+    }
+#endif
+    snprintf(v->vc_name, sizeof(v->vc_name), "%s (%s)", which, name);
+    v->vc_vpu = !strcmp(which, "i.MX6 VPU");
+    v->vc = 1;
+    v->vc_drop = INT64_MIN;
+    av_log(NULL, AV_LOG_INFO, "reelcore: H.264 decoded by the %s\n", v->vc_name);
+    return c;
+}
+
+/* The video's decoder: for H.264, the hardware decoder first (h264_reelhw,
+   riscos-reelhwaccel's hwvideo: the Pi's VideoCore or the ARMX6's VPU;
+   else h264_vchiq, its vcdec), unless REELCORE_NO_VIDEOCORE. They refuse
+   streams they can't take (High 10, 4:2:2, over 1920x1088, 1080p with
+   gpu_mem under 128 MB, no hardware), and builds without them don't have them:
    then FFmpeg's own decoder on the ARM. For HEVC, the same with the Pi 4's
    HEVC block (hevc_hwdec, riscos-reelhwaccel's hevcdec), unless
    REELCORE_NO_HEVC_BLOCK: it refuses 4:2:2, 4:4:4, 12-bit, over 4096x4096
@@ -1011,6 +1056,7 @@ static AVCodecContext *open_video_decoder(ReelCore *v, AVStream *st)
     AVCodecContext *c = NULL;
     const AVCodec *vc;
     v->vc = 0;
+    v->vc_vpu = 0;
     v->hb = 0;
     if (st->codecpar->codec_id == AV_CODEC_ID_HEVC && !(v->flags & REELCORE_NO_HEVC_BLOCK) && !v->hb_failed &&
         (vc = avcodec_find_decoder_by_name("hevc_hwdec")) != NULL) {
@@ -1063,25 +1109,22 @@ static AVCodecContext *open_video_decoder(ReelCore *v, AVStream *st)
         av_log(NULL, AV_LOG_INFO, "reelcore: the HEVC block can't take this HEVC: decoding on the ARM\n");
         return open_decoder(st);
     }
-    if (st->codecpar->codec_id == AV_CODEC_ID_H264 && !(v->flags & REELCORE_NO_VIDEOCORE) && !v->vc_failed &&
-        (vc = avcodec_find_decoder_by_name("h264_vchiq")) != NULL) {
-        /* Its frames are the VideoCore's own picture buffers (devkit 0.2.1,
-           zero-copy): enough of them for the pictures reelcore keeps (those
-           decoded ahead, the one shown, one coming in; the decoder keeps 3),
-           else the extra ones are copies */
-        AVRational fr = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
-        int keep = pics_for(fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25) + 2;
-        AVDictionary *opts = NULL;
-        av_dict_set_int(&opts, "out_buffers", 3 + keep > 16 ? 16 : 3 + keep, 0);
-        c = open_with_opts(st, vc, &opts);
-        av_dict_free(&opts);
-        if (c) {
-            v->vc = 1;
-            v->vc_drop = INT64_MIN;
-            av_log(NULL, AV_LOG_INFO, "reelcore: H.264 decoded by the VideoCore (h264_vchiq)\n");
-            return c;
+    if (st->codecpar->codec_id == AV_CODEC_ID_H264 && !(v->flags & REELCORE_NO_VIDEOCORE) && !v->vc_failed) {
+        /* h264_reelhw first (devkit 0.2.33): whichever hardware decoder the
+           machine has, the VideoCore on a Pi or (0.2.34) the ARMX6's VPU;
+           then h264_vchiq, for a build without it. Both refuse (ENOSYS)
+           what they can't take. */
+        static const char *const names[] = { "h264_reelhw", "h264_vchiq" };
+        int tried = 0;
+        for (int i = 0; i < 2; i++) {
+            if (!(vc = avcodec_find_decoder_by_name(names[i])))
+                continue;
+            tried = 1;
+            if ((c = open_hw_h264(v, st, vc, names[i])) != NULL)
+                return c;
         }
-        av_log(NULL, AV_LOG_INFO, "reelcore: the VideoCore can't take this H.264: decoding on the ARM\n");
+        if (tried)
+            av_log(NULL, AV_LOG_INFO, "reelcore: no hardware decoder can take this H.264: decoding on the ARM\n");
     }
     return open_decoder(st);
 }
@@ -2410,7 +2453,7 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->speed = v->speed;
     st->fast = v->fast;
     st->auto_fast = v->auto_fast && v->fast != REELCORE_FAST_ON;
-    st->decoder = v->vc ? REELCORE_DECODER_VIDEOCORE : v->hb ? REELCORE_DECODER_HEVC_BLOCK :
+    st->decoder = v->vc ? (v->vc_vpu ? REELCORE_DECODER_IMX6_VPU : REELCORE_DECODER_VIDEOCORE) : v->hb ? REELCORE_DECODER_HEVC_BLOCK :
                   v->vc_failed || v->hb_failed ? REELCORE_DECODER_ARM_AFTER : REELCORE_DECODER_ARM;
     st->auto_fast_spells = v->auto_fast_spells;
     st->decode_avg = v->dec_avg;
@@ -2513,7 +2556,7 @@ int reelcore_media_info(const ReelCore *v, char *buf, int size)
         if (st->nb_frames > 0)
             ADD("Frames\t%lld\n", (long long)st->nb_frames);
         if (v->vc)
-            ADD("Decoder\tVideoCore (h264_vchiq)\n");
+            ADD("Decoder\t%s\n", v->vc_name);
         else if (v->hb) {
             const char *via = "";
 #ifdef REELCORE_HEVCDEC
@@ -2530,7 +2573,7 @@ int reelcore_media_info(const ReelCore *v, char *buf, int size)
             ADD("Decoder\t%s, %d thread%s%s%s\n", v->vdec && v->vdec->codec ? v->vdec->codec->name : "?",
                 v->vdec ? v->vdec->thread_count : 1, v->vdec && v->vdec->thread_count > 1 ? "s" : "",
                 v->vdec && v->vdec->thread_count > 1 && cores > 1 ? " (MWC: on the worker cores)" : "",
-                v->vc_failed ? " (the VideoCore failed part way)" : v->hb_failed ? " (the HEVC block failed part way)" : "");
+                v->vc_failed ? " (the hardware decoder failed part way)" : v->hb_failed ? " (the HEVC block failed part way)" : "");
         if (v->vdec && v->vdec->has_b_frames)
             ADD("Reordering\t%d frame%s (B-frames)\n", v->vdec->has_b_frames, v->vdec->has_b_frames == 1 ? "" : "s");
     }
@@ -3860,7 +3903,7 @@ static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int vi
                                               send_packet, and its error comes back from there) */
     if (r < 0 && video && v->vc && r == AVERROR_EXTERNAL && !v->vc_failed) {
         v->vc_failed = 1;                  /* switched at the next update: see hw_fallback */
-        av_log(NULL, AV_LOG_WARNING, "reelcore: the VideoCore's decoder failed: decoding on the ARM from here\n");
+        av_log(NULL, AV_LOG_WARNING, "reelcore: the %s failed: decoding on the ARM from here\n", v->vc_name);
     }
     /* hevc_hwdec: a raw stream it can't take is refused at its first
        picture (ENOSYS), and so is a change of depth part way */
@@ -4324,7 +4367,7 @@ static void hw_fallback(ReelCore *v)
 {
     AVCodecContext *c = open_decoder(v->vst);
     double at = reelcore_position(v);
-    const char *who = v->vc ? "the VideoCore" : "the HEVC block";
+    const char *who = v->vc ? v->vc_name : "the HEVC block";
     pre_stop(v);
     if (!c) {
         av_log(NULL, AV_LOG_ERROR, "reelcore: no ARM decoder to take over from %s\n", who);
@@ -7437,6 +7480,9 @@ void *reelcore_attachment(const ReelCore *v) { return v->attach; }
 
 void reelcore_hw_close_all(void)
 {
+#ifdef REELCORE_HWVIDEO
+    hwvideo_close_all();
+#endif
 #ifdef REELCORE_VCDEC
     vcdec_close_all();
 #endif

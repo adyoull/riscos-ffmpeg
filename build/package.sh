@@ -184,6 +184,7 @@ for l in avcodec avdevice avfilter avformat avutil postproc swresample swscale \
 done
 [ -f "$STAGE/lib/libvcdec.a" ] && cp "$STAGE/lib/libvcdec.a" "$K/lib/"   # riscos-reelhwaccel's, for h264_vchiq
 [ -f "$STAGE/lib/libhevcdec.a" ] && cp "$STAGE/lib/libhevcdec.a" "$K/lib/"   # and for hevc_hwdec
+[ -f "$STAGE/lib/libhwvideo.a" ] && cp "$STAGE/lib/libhwvideo.a" "$K/lib/"   # and for h264_reelhw
 for pc in "$STAGE"/lib/pkgconfig/*.pc; do
   case $(basename "$pc") in sdl2.pc|zlib.pc) continue ;; esac   # from riscos-mesa
   sed "s#$STAGE#\${pcfiledir}/../..#g" "$pc" > "$K/lib/pkgconfig/$(basename "$pc")"
@@ -206,8 +207,10 @@ Point PKG_CONFIG_LIBDIR at lib/pkgconfig and use pkg-config --static.
 libavcodec includes h264_vchiq (H.264 decoded and encoded on the
 Raspberry Pi's VideoCore) when lib/libvcdec.a is here, and hevc_hwdec (HEVC on the Pi 4's HEVC
 block) when lib/libhevcdec.a is here (riscos-reelhwaccel's vcdec and
-hevcdec, GPL version 2): link with -lvcdec -lhevcdec after -lavcodec
-(pkg-config adds them). libreelcore.a is then built to convert the HEVC
+hevcdec, GPL version 2), and h264_reelhw (H.264 on whichever hardware
+decoder the machine has: the VideoCore, or the ARMX6's VPU) when
+lib/libhwvideo.a is here: link with -lhwvideo -lvcdec -lhevcdec after
+-lavcodec (pkg-config adds them). libreelcore.a is then built to convert the HEVC
 block's frames itself when they're shown: link it with -lhevcdec too.
 Licence: GPL version 2 or later (x264); see Licences.
 EOF

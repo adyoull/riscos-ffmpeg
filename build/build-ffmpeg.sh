@@ -68,6 +68,17 @@ if [ ! -f ffbuild/config.mak ] || [ -n "${RECONFIGURE:-}" ]; then
       echo "(no hevcdec in $RHW: FFmpeg without hevc_hwdec)"
       rm -f "$STAGE/include/hwhevcdec.h" "$STAGE/include/hevc_ctrls.h" "$STAGE/lib/libhevcdec.a"
     fi
+    # h264_reelhw (patch 0033): H.264 on whichever hardware decoder the
+    # machine has (the Pi's VideoCore, the ARMX6's VPU) through the same
+    # devkit's hwvideo (devkit 0.2.33 and later); it needs vcdec and hevcdec too
+    if [ -f "$RHW/lib/libhwvideo.a" ] && [ -f "$RHW/include/hwvideo.h" ] &&
+       [ -f "$STAGE/lib/libvcdec.a" ] && [ -f "$STAGE/lib/libhevcdec.a" ]; then
+      cp "$RHW/include/hwvideo.h" "$STAGE/include/" && cp "$RHW/lib/libhwvideo.a" "$STAGE/lib/"
+      VARIANT="$VARIANT --enable-reelhw"
+    else
+      echo "(no hwvideo in $RHW: FFmpeg without h264_reelhw)"
+      rm -f "$STAGE/include/hwvideo.h" "$STAGE/lib/libhwvideo.a"
+    fi
     OUTDEVS="--enable-outdev=egl"   # after --disable-outdevs
     LINK=-static
   fi

@@ -273,7 +273,7 @@ the machine play smoothly.
 On a Raspberry Pi, H.264 video (most MP4 files, and YouTube's avc1) is
 decoded by the Pi's own video decoder (the VideoCore) instead of the
 CPU, up to 1920x1080: 1080p plays at full rate with the CPU nearly free.
-Media info's Decoder line says "VideoCore (h264_vchiq)", and the
+Media info's Decoder line says "VideoCore (h264_reelhw)", and the
 picture's stats (S) show "Decoder: VideoCore (hardware)" while it plays,
 or "ARM (software)" when the CPU decodes. For 1080p the
 VideoCore needs gpu_mem=128 (or more) in !Boot.Loader.CONFIG/TXT, then a
@@ -283,6 +283,15 @@ codec) is decoded on the CPU, with no message; if the VideoCore fails
 part way, Reel carries on on the CPU from the same place. To use the CPU
 only: *Set Reel$NoVideoCore 1 (ReelEGL$NoVideoCore for ReelEGL) before
 starting Reel.
+
+On an R-Comp ARMX6, H.264 is decoded the same way by the i.MX6's video
+decoder (the VPU), up to 1920x1080, once NXP's VPU firmware is on the
+machine: it can't be included with Reel (NXP's licence), so put
+vpu_fw_imx6q somewhere and *Set ReelHWAccel$CODAFirmware to it (in
+!Boot's Choices.Boot.Tasks, say). Media info then says
+"i.MX6 VPU (h264_reelhw)" and the stats "Decoder: i.MX6 VPU (hardware)".
+Without the firmware, the CPU decodes as before. Reel$NoVideoCore turns
+this off too.
 
 On a Raspberry Pi 4 (and 400 and CM4), HEVC video (H.265, as in many 4K
 and 10-bit files) is decoded the same way by the Pi 4's own HEVC
