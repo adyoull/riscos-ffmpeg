@@ -5,6 +5,12 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **A video whose sample aspect ratio changes its width by less than a
+  pixel is shown at its stored width** (854x480 with SAR 1280:1281 was
+  shown 853 wide), so a picture shown at its own size isn't rescaled by
+  one pixel: on an ARMX6, TubeSearch measured 34 ms a picture converting
+  that 480p clip, against 10.7 ms for 720p at 1:1. sub_test checks 4:3
+  (427 wide) and 1280:1281 (as stored). Mutation-checked.
 - **ReelEGL: an enlarged picture scaled by the GPU** (riscos-mesa
   20.3.5-29's lock_surface present). Where the picture is shown bigger
   than the video, its work area surface is made at the video's size

@@ -1375,8 +1375,16 @@ static int setup_video(ReelCore *v)
     v->w = v->vdec->width;
     {
         AVRational sar = av_guess_sample_aspect_ratio(v->fmt, st, NULL);
-        if (sar.num > 0 && sar.den > 0)
-            v->w = (int)av_rescale(v->w, sar.num, sar.den);
+        if (sar.num > 0 && sar.den > 0) {
+            /* (within a pixel of the stored width, as an encoder's rounding
+               gives: SAR 1280:1281 on 854x480 is 853.3, shown as stored, so
+               a picture shown at its size isn't rescaled by one pixel, a
+               whole extra swscale pass: 34 ms on an ARMX6, TubeSearch's
+               figures) */
+            int sw = (int)av_rescale(v->w, sar.num, sar.den);
+            if (abs(sw - v->w) > 1)
+                v->w = sw;
+        }
     }
     {   /* a phone video: the display matrix says how to turn it */
         const int32_t *dm = (const int32_t *)av_stream_get_side_data(st, AV_PKT_DATA_DISPLAYMATRIX, NULL);

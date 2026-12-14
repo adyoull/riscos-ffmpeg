@@ -11,6 +11,8 @@
  *   - an MP4 without subtitles plus the .srt file added: the same text;
  *   - an MP4 whose display matrix says turn it 90 degrees: the size and the
  *     frames are turned (320x180 -> 180x320), and Media info says so;
+ *   - the sample aspect ratio: 4:3 on 320x180 shown 427 wide; 1280:1281 on
+ *     642 (641.5, within a pixel) shown as stored;
  *   - paused: a step forward is the next picture, a step back the one
  *     before (and playing again carries on from there).
  *
@@ -26,6 +28,7 @@
  *   sub_test SUBS.mkv PLAIN.mp4 SUBS.srt ROT.mp4 SUBS.ass GOP.mp4 LONG.mp4 PICS.sup
  *            GREEK.srt CYR.srt WEST.srt TURK.srt NONUM.srt NONUM1253.srt
  *            DIR.d/srt (NONUM.srt named as on RISC OS, its type after a '/')
+ *            SAR43.mp4 SARNEAR.mp4
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -247,6 +250,24 @@ int main(int argc, char **argv)
         CHECK(reelcore_width(v) == 320, "REELCORE_NO_ROTATE: width %d", reelcore_width(v));
         reelcore_close(v);
     }
+    /* 4b. the sample aspect ratio: a whole pixel or more changes the width
+       shown (4:3 on 320x180: 427); less (1280:1281 on 642: 641.5, an
+       encoder's rounding) leaves it as stored */
+    if (argc > 17) {
+        static const struct { int arg, want; const char *what; } sar[2] = {
+            { 16, 427, "SAR 4:3" }, { 17, 642, "SAR 1280:1281" } };
+        for (int i = 0; i < 2; i++) {
+            v = reelcore_open(argv[sar[i].arg], REELCORE_NO_AUDIO);
+            CHECK(v != NULL, "can't open %s", argv[sar[i].arg]);
+            if (!v)
+                continue;
+            printf("  %s: shown %dx%d\n", sar[i].what, reelcore_width(v), reelcore_height(v));
+            CHECK(reelcore_width(v) == sar[i].want && reelcore_height(v) == 180, "%s: shown %dx%d (want %dx180)",
+                  sar[i].what, reelcore_width(v), reelcore_height(v), sar[i].want);
+            reelcore_close(v);
+        }
+    } else
+        CHECK(0, "no SAR clips given");
     /* 5. a step back from 8 s in a clip with its key frame at 0 and
        B-frames: the B-frames more than half a second before aren't decoded */
     v = reelcore_open(argv[6], 0);

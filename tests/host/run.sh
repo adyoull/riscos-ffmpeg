@@ -144,6 +144,8 @@ ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=5 -f lavfi
 ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=5 -f lavfi -i sine=d=5:sample_rate=44100 \
   -c:v libx264 -preset ultrafast -c:a aac "$O/plain.mp4"
 ffmpeg -v error -y -display_rotation 90 -i "$O/plain.mp4" -c copy "$O/turned.mp4"
+ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=1 -vf setsar=4/3 -c:v libx264 -preset ultrafast "$O/sar43.mp4"
+ffmpeg -v error -y -f lavfi -i testsrc2=size=642x180:rate=25:duration=1 -vf setsar=r=1280/1281:max=10000 -c:v libx264 -preset ultrafast "$O/sarnear.mp4"
 ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=10 -c:v libx264 -preset veryfast -bf 3 \
   -g 250 -keyint_min 250 -sc_threshold 0 -an "$O/gop.mp4"
 printf '[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 180\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\b1}Bold{\\b0} words,\\Nwith a comma\\hand space\n' > "$O/subs.ass"
@@ -156,7 +158,8 @@ python3 "$HERE/mkpgs.py" "$O/pics.sup" 20                     # Blu-ray picture 
 python3 "$HERE/mkcharsubs.py" "$O"                              # greek.srt cyr.srt west.srt turk.srt (code pages), nonum*.srt
 mkdir -p "$O/nonum.d" && cp "$O/nonum.srt" "$O/nonum.d/srt"         # (named as on RISC OS: Film/srt)
 "$TOP/tests/qemu/aligntrap.sh" "$O/sub_test" "$O/subs.mkv" "$O/plain.mp4" "$O/subs.srt" "$O/turned.mp4" "$O/subs.ass" "$O/gop.mp4" \
-  "$O/long21.mp4" "$O/pics.sup" "$O/greek.srt" "$O/cyr.srt" "$O/west.srt" "$O/turk.srt" "$O/nonum.srt" "$O/nonum1253.srt" "$O/nonum.d/srt" 2>&1 | grep -v "reelcore: " || bad=1
+  "$O/long21.mp4" "$O/pics.sup" "$O/greek.srt" "$O/cyr.srt" "$O/west.srt" "$O/turk.srt" "$O/nonum.srt" "$O/nonum1253.srt" "$O/nonum.d/srt" \
+  "$O/sar43.mp4" "$O/sarnear.mp4" 2>&1 | grep -v "reelcore: " || bad=1
 
 # subtitles and the panel blended with NEON (and their columns and colours
 # worked out once): against the C, and every picture drawn the same as with
