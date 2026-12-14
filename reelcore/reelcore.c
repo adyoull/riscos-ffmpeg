@@ -299,6 +299,9 @@ struct ReelCore {
     int64_t slipped_at;                /* ... the last slip (0: none) */
     int slip;                          /* ... long enough: the timer to be moved back to the next picture */
     unsigned clock_slips;              /* times it was */
+    int net_dry;                       /* fill: the stream's last read found no packet yet */
+    int held;                          /* timer_hold: the timer held now */
+    unsigned clock_holds;              /* ... times it was */
     uint8_t *rect_buf;                 /* a layer's rectangle of the block's picture, blended in cached memory */
     unsigned rect_size;
     int vmore;                         /* the video decoder has frames not taken yet (the queue was full) */
@@ -2255,12 +2258,12 @@ int reelcore_debug(const ReelCore *v, char *buf, int size)
              : v->audio_clock && v->audio_end >= 0 ? v->audio_end - (q + v->latency) * v->speed
              : (av_gettime_relative() - v->t0) / 1e6 * v->speed;
     int n = snprintf(buf, size, "pos %.2f clock %.2f%s, %d pictures and %d packets (%u KB) waiting, "
-                     "%u late%s, %u skip spells, %u late skips, %u clock slips",
+                     "%u late%s, %u skip spells, %u late skips, %u clock slips, %u clock holds",
                      reelcore_position(v), c,
                      v->paused ? " (paused)" : v->audio_clock ? " (sound)" : " (timer)", v->qn,
                      v->vpk_n, (unsigned)(v->vpk_bytes >> 10), v->dropped,
                      v->skipping == 2 ? ", keyframes only" : v->skipping ? ", skipping non-reference frames" : "",
-                     v->skip_spells, v->late_skips, v->clock_slips);
+                     v->skip_spells, v->late_skips, v->clock_slips, v->clock_holds);
     if (n >= size)
         return n;
     /* the decoder's side: packets given, the next one's time, the pictures
@@ -2337,6 +2340,7 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->late = v->dropped;
     st->late_skips = v->late_skips;
     st->clock_slips = v->clock_slips;
+    st->clock_holds = v->clock_holds;
     st->hb_not_done = v->hb_not_done;
     st->hb_conv_busy = v->hb_conv_busy;
     st->hb_conv_idle = v->hb_conv_idle;
@@ -3998,6 +4002,32 @@ static void slip_check(ReelCore *v, double now)
     }
 }
 
+/* With no sound to keep to, the timer ran on while the stream had nothing
+   more: on an ARMX6 reading about 1 Mbit/s (TubeSearch rc17, 14 Dec 2026)
+   the clock reached 58 s with the picture still at 1 s, and once packets
+   came every picture was late (keyframes only, none shown). The sound
+   clock stops by itself when the sound runs out; the timer is held the
+   same way: while the stream has no packet yet and none is waiting to be
+   decoded, it doesn't run past the newest picture there is. */
+static void timer_hold(ReelCore *v, double now)
+{
+    double newest = v->qn ? v->qpts[v->qn - 1] : v->cur_pts;
+    int dry = v->net_dry && !v->vpk_n && !v->eof_demux && !v->audio_clock && !v->paused && v->cur &&
+              !v->need_first && v->seek_target < 0 && !v->bstep;
+    if (!dry) {
+        v->held = 0;
+        return;
+    }
+    if (now <= newest)
+        return;
+    if (!v->held) {
+        v->clock_holds++;
+        av_log(NULL, AV_LOG_VERBOSE, "reelcore: nothing more read yet: the timer held at %.2f s\n", newest);
+    }
+    v->held = 1;
+    timer_set(v, newest);
+}
+
 /* The HEVC block decodes every picture it's given, so pictures given back
    unconverted (drop_before) don't make up time, and one that only just
    keeps up (4K 10-bit at 60 fps) stayed behind. hevc_hwdec passes
@@ -4162,7 +4192,8 @@ static void fill(ReelCore *v)
         if (!need_v && v->vpk_bytes > VPK_MAX_BYTES)
             break;                         /* a strange file: don't eat all the memory */
         ret = next_packet(v, v->pkt, &kind);
-        if (ret == AVERROR(EAGAIN))
+        v->net_dry = ret == AVERROR(EAGAIN);
+        if (v->net_dry)
             break;                         /* (the network: not here yet) */
         if (ret < 0) {                     /* the end: the sound decoder flushed after its */
             demux_ended(v, ret);           /* packets, the video's once its packets are done */
@@ -4390,6 +4421,7 @@ int reelcore_update(ReelCore *v)
 
     now = clock_now(v);
     slip_check(v, now);
+    timer_hold(v, clock_now(v));
     now = clock_now(v);
     v->clock_seen = now;
     if (v->qn && v->qpts[0] <= now + 0.005) {

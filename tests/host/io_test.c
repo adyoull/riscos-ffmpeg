@@ -22,6 +22,9 @@
  *   4. A stream that never gets past its first bytes: the close doesn't
  *      wait for it.
  *   5. A read that fails: the open says so.
+ *   6. The video alone (no sound: the timer clock), nothing arriving for
+ *      8 s after the first 3: the timer is held meanwhile, so the pictures
+ *      after carry on from where they were (none late), not 8 s behind.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -283,6 +286,49 @@ static void arriving(const char *dir)
     feed_free(&fa);
 }
 
+static void timer_held(const char *dir)
+{
+    Feed fv;
+    ReelCoreIO iv;
+    ReelCore *v;
+    ReelCoreStats st;
+    int r = 0, pictures = 0;
+    double t0 = fake_time, worst = 0;
+    dash_feed(&fv, dir, 0, 1);
+    fv.start = t0;                         /* a 2 s segment every 1.9 s: hardly ahead of the picture */
+    fv.every = 1.9;
+    fv.stall_from = t0 + 5.0;              /* and none for 8 s */
+    fv.stall_to = t0 + 13.0;
+    set_now(fake_time);
+    iv = io_of(&fv, "mp4");
+    v = reelcore_open_io(&iv, NULL, REELCORE_ASYNC | REELCORE_NO_AUDIO);
+    CHECK(v != NULL, "6: can't open");
+    if (!v)
+        return;
+    r = wait_open(v);
+    CHECK(r == REELCORE_READY, "6: opening gave %d, not READY (%s)", r, reelcore_last_error());
+    for (int i = 0; i < 60000 && r != REELCORE_END && r >= 0; i++) {
+        struct timespec ts = { 0, 200000 };
+        r = reelcore_update(v);
+        if (r == REELCORE_NEW_FRAME)
+            pictures++;
+        reelcore_stats(v, &st);
+        if (st.clock - st.position > worst)
+            worst = st.clock - st.position;
+        fake_time += 0.002;
+        set_now(fake_time);
+        nanosleep(&ts, NULL);
+    }
+    printf("  6. the video alone, nothing for 8 s: %d pictures, %u late, the clock held %u times, "
+           "at most %.2f s ahead of the picture\n", pictures, st.late, st.clock_holds, worst);
+    CHECK(r == REELCORE_END, "6: didn't play to the end (%d)", r);
+    CHECK(pictures >= 490, "6: only %d pictures of 500", pictures);
+    CHECK(st.clock_holds >= 1, "6: the timer was never held");
+    CHECK(worst < 0.5, "6: the clock ran %.2f s ahead of the picture", worst);
+    reelcore_close(v);
+    feed_free(&fv);
+}
+
 static void later_segment(const char *src, const char *dir)
 {
     Feed fv, fa;
@@ -417,6 +463,7 @@ int main(int argc, char **argv)
     seekable(argv[1]);
     close_waiting(argv[2]);
     failing(argv[2]);
+    timer_held(argv[2]);
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return !!fails;
 }

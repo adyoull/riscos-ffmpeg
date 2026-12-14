@@ -296,6 +296,7 @@ typedef struct ReelCoreStats {
     unsigned hb_buffers_made;         /* memory made for the pictures converted on workers (the rest used again) */
     unsigned hb_left_for_converters;  /* due pictures left a moment for the workers to finish */
     unsigned hb_fed_while_left;       /* ... video packets given to the decoder meanwhile */
+    unsigned clock_holds;             /* no sound, the stream with nothing more yet: times the timer was held */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 

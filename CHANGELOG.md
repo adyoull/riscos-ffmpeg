@@ -5,6 +5,16 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **With no sound, the clock waits while a stream has nothing more.**
+  When the timer is the clock (no sound output) and the stream has no
+  packet yet and none is waiting to be decoded, the timer is held at the
+  newest picture instead of running on. On TubeSearch's ARMX6 (no
+  SharedSoundBuffer, about 1 Mbit/s read) the clock reached 58 s with the
+  picture at 1 s, and after that it decoded keyframes only and showed no
+  pictures. ReelCoreStats.clock_holds counts the holds (appended at the
+  struct's end). io_test 6: the video alone, a 2 s segment every 1.9 s
+  and none for 8 s, plays all 500 pictures with the clock at most 0.03 s
+  ahead; without the hold, 116 pictures and 8.7 s ahead (mutation-checked).
 - **Cheaper alignment rewrites in the loop filters.** tools/neon-align.py
   takes `alignN FILE:LINE` hints (neon-align-ffmpeg.allow) for lane
   transfers whose address is known to be N-aligned: a 32-bit lane at a
