@@ -5,6 +5,19 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Cheaper alignment rewrites in the loop filters.** tools/neon-align.py
+  takes `alignN FILE:LINE` hints (neon-align-ffmpeg.allow) for lane
+  transfers whose address is known to be N-aligned: a 32-bit lane at a
+  2-aligned address becomes two 16-bit lanes instead of four bytes. Used
+  for the VP9 and H.264 horizontal loop filters' loads and stores at x-2.
+  Under qemu's instruction count, 1080p H.264 decoding drops from 1290M to
+  1279M instructions for 20 frames (1268.7M with no rewrites at all, which
+  faults on RISC OS), so the rewrites' cost there halves; VP9 gains about
+  0.1%, as most of its 1.2% is motion compensation's source loads, whose
+  alignment isn't known. Checked under qemu with alignment traps on: VP9
+  and H.264 (progressive, interlaced, 4:2:2, odd sizes) decode identically
+  to the C code, and tests/qemu/run.sh passes. check-fresh-tree.sh catches
+  the hints being ignored (mutation-checked).
 - **A video whose sample aspect ratio changes its width by less than a
   pixel is shown at its stored width** (854x480 with SAR 1280:1281 was
   shown 853 wide), so a picture shown at its own size isn't rescaled by

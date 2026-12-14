@@ -37,9 +37,17 @@ A register list that is a macro argument ({\\regs}) may be whole registers
 or a lane, which only the macro's callers show; it is reported unless listed
 with --whole FILE:LINE (rewrite as whole registers) or --allow.
 
+A lane transfer whose address is known to be aligned to 2 or 4 bytes (but
+not to its element size) can move that many bytes at a time: listed with
+--align FILE:LINE:N it becomes N-byte lanes (vst1.32 {d22[0]}, [r12], r1
+with r12 2-aligned -> two vst1.16 and the sub), and with N at least the
+element size it's left as it is. The cost of rule 2 is the number of
+transfers, so this halves it for 2-aligned 32-bit lanes.
+
 Usage: neon-align.py [--check] [--allow FILE:LINE ...] [--whole FILE:LINE ...]
-                     file.S ...
-       The *.allow files hold "FILE:LINE" (allow) and "whole FILE:LINE" lines.
+                     [--align FILE:LINE:N ...] file.S ...
+       The *.allow files hold "FILE:LINE" (allow), "whole FILE:LINE" and
+       "alignN FILE:LINE" lines.
    --check   only report what would change; exit 1 if anything would.
 """
 import argparse
@@ -70,14 +78,21 @@ def lane_of(reg):
     return (m.group(1).strip(), m.group(2).strip()) if m else None
 
 
-def expand_bytes(indent, op, parts, base, post):
-    """Byte-wise transfer of parts = [(dreg, first_byte_expr, nbytes), ...]
-    in memory order, reproducing the original addressing mode's final base
+def expand_bytes(indent, op, parts, base, post, chunk=1):
+    """Transfer of parts = [(dreg, first_byte_expr, nbytes), ...] in memory
+    order, chunk bytes at a time (1, or 2/4 where the address is known to be
+    aligned to that), reproducing the original addressing mode's final base
     register (post: '', '!' or ', rM')."""
     out = []
     post = post.strip()
     rn = base.strip()
-    seq = [(d, "%s+%d" % (f, i) if i else f) for d, f, n in parts for i in range(n)]
+
+    def lane(f, i):
+        if chunk == 1:
+            return "%s+%d" % (f, i) if i else f
+        first = str(int(f) // chunk) if f.isdigit() else "(%s)/%d" % (f, chunk)
+        return "%s+%d" % (first, i) if i else first
+    seq = [(d, lane(f, i)) for d, f, n in parts for i in range(n // chunk)]
     total = len(seq)
     for i, (dreg, lane) in enumerate(seq):
         last = i == total - 1
@@ -87,15 +102,16 @@ def expand_bytes(indent, op, parts, base, post):
             addr = "[%s]%s" % (rn, post)
         else:
             addr = "[%s]" % rn
-        out.append("%s%s.8 {%s[%s]}, %s" % (indent, op, dreg, lane, addr))
+        out.append("%s%s.%d {%s[%s]}, %s" % (indent, op, chunk * 8, dreg, lane, addr))
     if post != "!" and total > 1:
-        out.append("%ssub %s, %s, #%d" % (indent, rn, rn, total - 1))
+        out.append("%ssub %s, %s, #%d" % (indent, rn, rn, (total - 1) * chunk))
     return out
 
 
-def rewrite(line, whole=False):
+def rewrite(line, whole=False, align=1):
     """Returns (new_lines or None if unchanged, problem or None). whole: the
-    register list is a macro argument known to name whole registers."""
+    register list is a macro argument known to name whole registers; align:
+    the address is known to be a multiple of this (1, 2, 4 or 8)."""
     m = INSN.match(line)
     if not m:
         return None, None
@@ -103,14 +119,14 @@ def rewrite(line, whole=False):
     dm = DTYPE.match(dt)
     if dm:
         size = int(dm.group(1))
-        return (None, None) if size == 8 else rewrite_sized(m, line, size, whole)
+        return (None, None) if size == 8 else rewrite_sized(m, line, size, whole, align)
     if not dt.startswith("\\"):
         return None, None
     # Element size from a macro argument (vld1.\wd): one branch per size.
     ind = m.group("indent")
     out = []
     for size in (16, 32, 64):
-        new, problem = rewrite_sized(m, line, size, whole)
+        new, problem = rewrite_sized(m, line, size, whole, align)
         if problem:
             return None, problem
         if new:
@@ -120,7 +136,7 @@ def rewrite(line, whole=False):
     return out + ["%s.else" % ind, line, "%s.endif" % ind], None
 
 
-def rewrite_sized(m, line, size, whole=False):
+def rewrite_sized(m, line, size, whole=False, align=1):
     if size == 64 and any(lane_of(r) for r in split_regs(regs_of(m))):
         return None, None           # no 64-bit lanes: can't be this size
     base = m.group("base")
@@ -157,6 +173,9 @@ def rewrite_sized(m, line, size, whole=False):
 
     if any(l is None for l in lanes):
         return None, "unhandled register list {%s}" % regs_of(m)
+    if align >= nb:                                        # aligned to its elements
+        return None, None
+    chunk = align if align in (2, 4) else 1
 
     def lane_bytes(idx):
         return str(int(idx) * nb) if idx.isdigit() else "(%s)*%d" % (idx, nb)
@@ -165,7 +184,7 @@ def rewrite_sized(m, line, size, whole=False):
         if len(regs) != nregs:
             return None, "unhandled register list {%s}" % regs_of(m)
         parts = [(d, lane_bytes(i), nb) for d, i in lanes]
-        out = expand_bytes(ind, single, parts, base, m.group("post"))
+        out = expand_bytes(ind, single, parts, base, m.group("post"), chunk)
     elif all(l[1] == "" for l in lanes) and op.startswith("vld"):  # rules 3 and 4
         if nregs == 1:
             parts = [(lanes[0][0], "0", nb)]
@@ -173,7 +192,7 @@ def rewrite_sized(m, line, size, whole=False):
             parts = [(d, "0", nb) for d, _ in lanes]
         else:
             return None, "unhandled register list {%s}" % regs_of(m)
-        out = expand_bytes(ind, "vld1", parts, base, m.group("post"))
+        out = expand_bytes(ind, "vld1", parts, base, m.group("post"), chunk)
         for d, _, _ in parts:
             out.append("%svdup.%d %s, %s[0]" % (ind, size, d, d))
         if nregs == 1:
@@ -196,16 +215,22 @@ def main():
     ap.add_argument("--allow", action="append", default=[])
     ap.add_argument("--whole", action="append", default=[],
                     help="FILE:LINE whose {\\macro-arg} register list is whole registers")
+    ap.add_argument("--align", action="append", default=[],
+                    help="FILE:LINE:N whose address is a multiple of N bytes (2 or 4)")
     ap.add_argument("files", nargs="+")
     a = ap.parse_args()
     allowed = set(a.allow)
+    aligned = {}
+    for x in a.align:
+        k, n = x.rsplit(":", 1)
+        aligned[k] = int(n)
     changed = problems = 0
     for path in a.files:
         src = open(path).read().split("\n")
         out = []
         for no, line in enumerate(src, 1):
             key = "%s:%d" % (path.split("/")[-1], no)
-            new, problem = rewrite(line, whole=key in a.whole)
+            new, problem = rewrite(line, whole=key in a.whole, align=aligned.get(key, 1))
             if problem:
                 if key not in allowed and "%s:%d" % (path, no) not in allowed:
                     print("%s:%d: %s: %s" % (path, no, problem, line.strip()))
