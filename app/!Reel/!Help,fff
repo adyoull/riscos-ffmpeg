@@ -286,9 +286,11 @@ starting Reel.
 
 On an R-Comp ARMX6, H.264 is decoded the same way by the i.MX6's video
 decoder (the VPU), up to 1920x1080, once NXP's VPU firmware is on the
-machine: it can't be included with Reel (NXP's licence), so put
-vpu_fw_imx6q somewhere and *Set ReelHWAccel$CODAFirmware to it (in
-!Boot's Choices.Boot.Tasks, say). Media info then says
+machine. It can't be included with Reel (NXP's licence): run
+!VPUFirmware (beside !Reel), which fetches it from NXP once you've
+accepted NXP's licence, and installs it in Choices:ReelHWAccel, where
+Reel finds it. (Or *Set ReelHWAccel$CODAFirmware to a copy of
+vpu_fw_imx6q of your own.) Media info then says
 "i.MX6 VPU (h264_reelhw)" and the stats "Decoder: i.MX6 VPU (hardware)".
 Without the firmware, the CPU decodes as before. Reel$NoVideoCore turns
 this off too.

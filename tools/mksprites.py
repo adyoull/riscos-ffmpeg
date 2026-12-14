@@ -6,7 +6,8 @@ with a 1 bpp mask. The picture is our own: a film frame with a play
 triangle, drawn from shapes here.
 
 Usage: mksprites.py [--reel] OUT_FILE   (write it as !Sprites,ff9;
-       --reel: !Reel's film reel icon instead; --reelegl: !ReelEGL's)
+       --reel: !Reel's film reel icon instead; --reelegl: !ReelEGL's;
+       --vpufirmware: !VPUFirmware's chip)
 """
 import struct
 import sys
@@ -83,6 +84,33 @@ def draw_reel(size):
     return rows
 
 
+def draw_vpufw(size):
+    """!VPUFirmware: a chip (a dark square with pins on each side) with a
+    green arrow coming down into it."""
+    s = size / 34.0
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            fx, fy = (x + 0.5) / s, (y + 0.5) / s
+            px = None
+            if 8 <= fx <= 26 and 12 <= fy <= 30:                  # the chip
+                px = (40, 44, 52)
+                if 10.5 <= fx <= 23.5 and 14.5 <= fy <= 27.5:
+                    px = (70, 76, 88)
+            elif (4 <= fx < 8 or 26 < fx <= 30) and 12 <= fy <= 30 and int(fy - 12) % 4 in (1, 2):
+                px = (200, 200, 205)                               # pins, left and right
+            elif (8 <= fx <= 26) and 30 < fy <= 33 and int(fx - 8) % 4 in (1, 2):
+                px = (200, 200, 205)                               # and below
+            if 14.5 <= fx <= 19.5 and 1 <= fy <= 15:               # the arrow's shaft
+                px = (40, 170, 60)
+            if 15 <= fy <= 22 and abs(fx - 17) <= (22 - fy) * 1.1:  # and its head
+                px = (40, 170, 60)
+            row.append(px)
+        rows.append(row)
+    return rows
+
+
 def draw_grip(size):
     """Reel's resize grip (bottom right of its windows): three diagonal
     ridges in the corner, dark with a light edge, like the desktop's own
@@ -144,6 +172,9 @@ def main():
         sys.argv.pop(1)
         sprites = [sprite("!reelegl", 34, draw_reel_egl), sprite("sm!reelegl", 17, draw_reel_egl),
                    sprite("reelgrip", 16, draw_grip)]
+    elif len(sys.argv) > 2 and sys.argv[1] == "--vpufirmware":
+        sys.argv.pop(1)
+        sprites = [sprite("!vpufirmware", 34, draw_vpufw), sprite("sm!vpufirmwa", 17, draw_vpufw)]
     else:
         sprites = [sprite("!ffmpeg5", 34), sprite("sm!ffmpeg5", 17)]
     body = b"".join(sprites)

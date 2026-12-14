@@ -21,6 +21,9 @@ RMEnsure PThreadTicker 0.01 IfThere <ReelEGL$Dir>.PThrTicker Then RMLoad <ReelEG
 | Web addresses (https): RISC OS's AcornSSL module (RISC OS 5.28 or
 | later); quiet if it's missing (then http:// only)
 RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad System:Modules.Network.URL.AcornSSL
+| The ARMX6's VPU decodes H.264 with NXP's firmware, which !VPUFirmware
+| fetches (once its licence is accepted) into Choices:ReelHWAccel
+If "<ReelHWAccel$CODAFirmware>"="" Then IfThere Choices:ReelHWAccel.vpu_fw_imx6q Then Set ReelHWAccel$CODAFirmware Choices:ReelHWAccel.vpu_fw_imx6q
 | Hardware acceleration: the VideoOverlay module (in !System on RISC OS 5);
 | quiet if it's missing (then the picture is drawn as before)
 RMEnsure VideoOverlay 0.00 IfThere System:Modules.VideoOverlay Then RMLoad System:Modules.VideoOverlay

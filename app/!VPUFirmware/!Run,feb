@@ -1,0 +1,15 @@
+| !Run for !VPUFirmware (from riscos-ffmpeg)
+| Fetches NXP's i.MX6 VPU firmware for the ARMX6 from NXP, shows NXP's
+| licence, and installs the firmware only once you accept it, into
+| <Choices$Write>.ReelHWAccel, where Reel, ReelEGL and ReelHWAccel's
+| programs find it. It runs in a task window: answer its question there.
+Set VPUFirmware$Dir <Obey$Dir>
+IconSprites <VPUFirmware$Dir>.!Sprites
+RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
+RMEnsure SharedUnixLibrary 1.16 Error VPUFirmware needs SharedUnixLibrary 1.16 or later. Install it with PackMan.
+RMEnsure ARMEABISupport 0 IfThere System:Modules.ARMEABISupport Then RMLoad System:Modules.ARMEABISupport
+RMEnsure ARMEABISupport 0 Error VPUFirmware needs the ARMEABISupport module. Install it with PackMan.
+| the download is https: RISC OS's AcornSSL module (RISC OS 5.28 or later)
+RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad System:Modules.Network.URL.AcornSSL
+RMEnsure AcornSSL 0 Error VPUFirmware needs RISC OS's AcornSSL module (RISC OS 5.28 or later) for the download.
+TaskWindow "<VPUFirmware$Dir>.vpufw" -wimpslot 24000K -name "VPU firmware" -ctrl

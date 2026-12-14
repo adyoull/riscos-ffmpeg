@@ -29,7 +29,7 @@ trap 'rm -rf "$TMP"' EXIT
 # for, and files over 2GB)
 echo "UnixLib in the programs:"
 CROSS=$CROSS "$TOP/tools/check-unixlib.sh" "$FF/ffmpeg_g" "$FF/ffprobe_g" "$FF/ffplay_g" "$STAGE/bin/fffront" \
-  "$STAGE/bin/reel" "$STAGE/bin/reelegl" "$STAGE/bin/videowin" "$STAGE/bin/videocube" || exit 1
+  "$STAGE/bin/reel" "$STAGE/bin/reelegl" "$STAGE/bin/videowin" "$STAGE/bin/videocube" "$STAGE/bin/vpufw" || exit 1
 
 # --- the application ---------------------------------------------------
 A=$TMP/'!FFmpeg5'
@@ -171,8 +171,25 @@ repository. Both are built by build/build-apps.sh.
 EOF
 done
 cp "$DEVKIT/LICENCES.txt" "$RT/!ReelEGL/docs/Licences/riscos-mesa,fff"
+# !VPUFirmware: fetches NXP's i.MX6 VPU firmware for the ARMX6 (which
+# can't be shipped) once its licence is accepted
+W=$RT/!VPUFirmware
+cp -r "$TOP/app/!VPUFirmware" "$W"
+python3 "$TOP/tools/mksprites.py" --vpufirmware "$W/!Sprites,ff9"
+${CROSS}strip -o "$TMP/vpufw.elf" "$STAGE/bin/vpufw"
+"$ELF2AIF" -e "$TMP/vpufw.elf" "$W/vpufw,ff8" >/dev/null
+mkdir -p "$W/docs/source/c" "$W/docs/Licences"
+cp "$TOP/vpufw/vpufw.c" "$W/docs/source/c/vpufw,fff"
+cp -r "$D/Licences/." "$W/docs/Licences/"
+cp "$TOP/third_party/bzip2/LICENSE" "$W/docs/Licences/bzip2,fff"
+cat > "$W/docs/source/ReadMe,fff" <<EOF
+VPUFirmware's own source is here (vpufw.c). It is part of riscos-ffmpeg
+($V): built by build/build-apps.sh with FFmpeg's libavformat (https, the
+riscos-ffmpeg patches in the FFmpeg package's docs.source) and bzip2 1.0.8's
+library (third_party/bzip2 in the riscos-ffmpeg git repository).
+EOF
 rm -f "$DIST/Reel-$RV.zip"
-( cd "$RT" && python3 "$TOP/tools/mkrozip.py" "$DIST/Reel-$RV.zip" '!Reel' '!ReelEGL' )
+( cd "$RT" && python3 "$TOP/tools/mkrozip.py" "$DIST/Reel-$RV.zip" '!Reel' '!ReelEGL' '!VPUFirmware' )
 
 # --- the devkit ----------------------------------------------------------
 K=$TMP/riscos-ffmpeg-devkit-$V

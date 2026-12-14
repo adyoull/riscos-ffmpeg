@@ -5,6 +5,23 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **!VPUFirmware: NXP's i.MX6 VPU firmware fetched for the ARMX6.** The
+  firmware the ARMX6's hardware H.264 decoder needs (vpu_fw_imx6q) can't be
+  shipped: it's NXP's, under NXP's licence. !VPUFirmware (in the Reel
+  package) downloads NXP's firmware-imx-8.11.bin over https, opens NXP's
+  licence (the package's COPYING) in the text editor and asks; only
+  "yes" goes on. Then the firmware's sha256 is checked (the one
+  riscos-reelhwaccel tested) and it's installed, with the licence, SCR
+  and a ReadMe, in `Choices:ReelHWAccel`, and `ReelHWAccel$CODAFirmware`
+  set. Reel's and ReelEGL's !Run (and !VPUFirmware's !Boot) set the
+  variable from there when it's unset. vpufw (vpufw/vpufw.c, in a task
+  window) uses FFmpeg's https, with only the protocols it needs linked
+  (FFmpeg's protocols.c with its own list: 1 MB, not 19.5), and bzip2
+  1.0.8's library (third_party/bzip2); the archive is found after the
+  .bin's script by its bzip2 (or gzip) header. Host test vpufw_test.sh:
+  a stand-in .bin downloaded over http, accepted, refused, the wrong
+  firmware, no archive (mutation-checked: the question skipped, the
+  sha256 not checked).
 - **H.264 on whichever hardware decoder the machine has (h264_reelhw).**
   riscos-reelhwaccel devkit 0.2.34: hwvideo and its FFmpeg decoder
   `h264_reelhw` (patch 0033), which uses the Pi's VideoCore as

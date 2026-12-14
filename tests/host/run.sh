@@ -527,5 +527,16 @@ echo "== convert_test (!FFmpeg5's Convert window, scripted desktop)"
 arm-linux-gnueabihf-gcc -O1 -g -marm -mno-unaligned-access -DFFFRONT_NO_MAIN -DCONV_HOST_PATHS -DCONV_TEST \
   -I"$HERE/fake" -I"$TOP/frontend" "$TOP/frontend/fffront.c" "$TOP/frontend/convert.c" "$HERE/convert_test.c" \
   -o "$O/convert_test" 2>/dev/null && "$TOP/tests/qemu/aligntrap.sh" "$O/convert_test" || bad=1
+# !VPUFirmware's vpufw: NXP's firmware-imx stand-in, downloaded, the licence
+# asked about, the firmware checked and installed (bzip2 only: the host's
+# FFmpeg has no zlib)
+echo "== vpufw (!VPUFirmware: the firmware fetched and installed only once its licence is accepted)"
+arm-linux-gnueabihf-gcc -O1 -g -marm -mno-unaligned-access -I$TOP/vpufw -I$F -c "$F/libavformat/protocols.c" \
+  -o "$O/vpufw_protocols.o" &&
+arm-linux-gnueabihf-gcc -O1 -g -marm -mno-unaligned-access -DVPUFW_NO_GZIP -I$TOP/third_party/bzip2 -I$S/include \
+  -o "$O/vpufw" "$TOP/vpufw/vpufw.c" "$O/vpufw_protocols.o" \
+  "$TOP"/third_party/bzip2/{blocksort,bzlib,compress,crctable,decompress,huffman,randtable}.c \
+  -L$S/lib -lavformat -lavcodec -lswresample -lavutil -lm -lpthread "$TOP/src-linuxarm/fake_acornssl.o" 2>/dev/null &&
+  "$HERE/vpufw_test.sh" "$O/vpufw" || bad=1
 "$HERE/mesa/run.sh" || bad=1
 exit $bad

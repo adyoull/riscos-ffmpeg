@@ -1,0 +1,6 @@
+| !Boot for !VPUFirmware (from riscos-ffmpeg)
+| Once the firmware is installed, ReelHWAccel$CODAFirmware names it
+| (Reel and ReelEGL also look there themselves when they start)
+If "<VPUFirmware$Dir>"="" Then Set VPUFirmware$Dir <Obey$Dir>
+IconSprites <Obey$Dir>.!Sprites
+If "<ReelHWAccel$CODAFirmware>"="" Then IfThere Choices:ReelHWAccel.vpu_fw_imx6q Then Set ReelHWAccel$CODAFirmware Choices:ReelHWAccel.vpu_fw_imx6q

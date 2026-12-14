@@ -1,0 +1,38 @@
+VPUFirmware 1.00
+================
+
+On an R-Comp ARMX6, Reel and ReelEGL can decode H.264 video on the
+i.MX6's own video decoder (the VPU) instead of the CPU: 720p at about 60
+pictures a second rather than 18. The VPU needs NXP's firmware for it
+(vpu_fw_imx6q), which can't be included with Reel: it is NXP's, under
+NXP's licence (LA_OPT_NXP_Software_License). VPUFirmware fetches it from
+NXP for you, once you have read and accepted that licence.
+
+Double-click !VPUFirmware. In its window it:
+
+ 1. downloads NXP's firmware package (firmware-imx-8.11.bin) from
+    www.nxp.com, over https;
+ 2. opens NXP's licence in your text editor. Read it;
+ 3. asks whether you accept it. Type yes and press Return to go on;
+    anything else stops, and nothing is installed;
+ 4. checks the firmware is the one Reel was tested with, and installs it
+    with NXP's licence in !Boot's Choices, as Choices:ReelHWAccel
+    (vpu_fw_imx6q, vpu_fw_imx6d, Licence, SCR, ReadMe).
+
+From then on, Reel and ReelEGL use the VPU for H.264 (Media info says
+"i.MX6 VPU (h264_reelhw)"), and so do ReelHWAccel's own programs, through
+the system variable ReelHWAccel$CODAFirmware, which names the firmware
+(set when the Filer sees !VPUFirmware, and by Reel and ReelEGL when they
+start). To stop using it, delete Choices:ReelHWAccel, or *Set
+Reel$NoVideoCore 1 before starting Reel.
+
+You need RISC OS 5.28 or later (AcornSSL, for https), SharedUnixLibrary
+and ARMEABISupport (PackMan), and a network connection. Only the ARMX6
+needs it: a Raspberry Pi's decoder needs nothing.
+
+Please don't pass the firmware on: NXP's licence covers your own use with
+your ARMX6.
+
+VPUFirmware is part of riscos-ffmpeg (GPL version 2 or later); its
+source is vpufw/vpufw.c in the riscos-ffmpeg repository. It uses
+FFmpeg's https and bzip2's library (Julian Seward, BSD-style licence).
