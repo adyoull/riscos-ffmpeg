@@ -14,6 +14,12 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.41, `riscos-reelhwaccel-devkit-0.2.41.tgz` (sha256
+  0194d555355013815d498bb57366c99b4146a6fd22f1f0577660441947bcf819, dist/r87):
+  hwvideo 0.5.2. On the ARMX6 a VPU run that decoded nothing held the
+  decoder only while more stream could still be sent: with coda's queue
+  full (64 packets) it no longer deadlocks ("No picture from coda in 5 s",
+  then the ARM, as ReelEGL did). Patch 0033 unchanged.
 - Devkit 0.2.40, `riscos-reelhwaccel-devkit-0.2.40.tgz` (sha256
   c9ad9c9a09e5c41e0dae32cb0ad45f9f959cb73e27f40e0a63e0adb8ebe43bdd, dist/r86):
   hwvideo 0.5.1. On the ARMX6 the VPU is told of every packet sent during

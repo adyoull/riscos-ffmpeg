@@ -5,6 +5,10 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **riscos-reelhwaccel devkit 0.2.41 (hwvideo 0.5.2).** On the ARMX6 the
+  VPU no longer deadlocks when a run decodes nothing while its queue is
+  full (ReelEGL gave "No picture from coda in 5 s" and fell back to the
+  ARM after catching up on network playback).
 - **Reel: a crash says so in the log** ("crashed: signal 11 (SIGSEGV)"),
   before the hardware and the clock are given back.
 - **Reel: `Reel$ClockHold 0`** leaves the CPU's 'slow' speed alone (for
