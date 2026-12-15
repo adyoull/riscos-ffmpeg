@@ -455,8 +455,8 @@ for want in "Reel log" "module SharedSoundBuffer" "open .*long_h264_aac_322_184"
   grep -q "$want" "$O/reel_ssb.log" || { echo "  the log has no \"$want\""; bad=1; }
 done
 echo "  log: $(wc -l < "$O/reel_ssb.log") lines"
-echo "== reel_ssb_test, video read 1 s ahead of the sound (the trailer's freeze)"
-"$TOP/tests/qemu/aligntrap.sh" "$O/reel_ssb_test" "$SAMPLES/chunky_h264_aac_322_184.mp4" "$SAMPLES/h264_aac_640_360.mp4" 2>&1 |
+echo "== reel_ssb_test, video read 1 s ahead of the sound (the trailer's freeze); no MWC, no Portable_Speed2"
+env REEL_TEST_NO_MWC=1 "$TOP/tests/qemu/aligntrap.sh" "$O/reel_ssb_test" "$SAMPLES/chunky_h264_aac_322_184.mp4" "$SAMPLES/h264_aac_640_360.mp4" 2>&1 |
   grep -v "swscaler\|reelcore: \|ffegl: " || bad=1
 
 # ReelEGL: the same player drawing through (fake) EGL surfaces

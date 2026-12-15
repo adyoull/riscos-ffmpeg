@@ -358,8 +358,13 @@ static void fwd_word_end(void)
    with nobody touching the mouse counts as idle (Multicore measured it).
    While a video plays, 'slow' is held at 'fast' (Portable_Speed2 8, as MWC
    does for its workers), and the user's 'slow' put back when it stops.
-   Machines without Portable_Speed2, or where they're the same, untouched. */
-static struct { int held, slow; } cpu;
+   Machines without Portable_Speed2, or where they're the same, untouched.
+   Shared with other holders (MWC build 83 keeps the same rule): hold only
+   if 'slow' differs from 'fast', and put it back only if it still equals
+   'fast', so whoever stops first leaves the other's hold and the last one
+   out restores the real setting. While another holds it Reel asks again
+   at each poll (cpu.held stays 0), so it takes over if they let go. */
+static struct { int held, slow, absent; } cpu;   /* absent: no Portable_Speed2 (a Pi): never asked again */
 
 static void cpu_hold_fast(int on);
 
@@ -374,18 +379,25 @@ static void machine_restore(void)
 static void cpu_hold_fast(int on)
 {
     _kernel_swi_regs r;
-    if (on == cpu.held)
+    if (on == cpu.held || cpu.absent)
         return;
     r.r[0] = 9;                         /* the speed indices now: r1 slow, r2 fast */
-    if (swi(Portable_Speed2, &r))
+    if (swi(Portable_Speed2, &r)) {
+        cpu.absent = 1;
         return;
+    }
     if (on) {
         if (r.r[1] == r.r[2])           /* (already: the user's, or MWC holding it) */
             return;
         cpu.slow = r.r[1];
         r.r[1] = r.r[2];
-    } else
+    } else {
+        if (r.r[1] != r.r[2]) {         /* changed since (the user, or another holder): theirs now */
+            cpu.held = 0;
+            return;
+        }
         r.r[1] = cpu.slow;
+    }
     r.r[0] = 8;
     if (!swi(Portable_Speed2, &r))
         cpu.held = on;

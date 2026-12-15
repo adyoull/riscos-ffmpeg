@@ -11,10 +11,18 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   wake Reel without a null event. On a machine with `Portable_Speed2`
   (the ARMX6) Reel holds the 'slow' clock at 'fast' while playing and
   puts it back when paused, stopped, quit or crashed; without either
-  SWI nothing changes. The log line adds the time spent updating, and
-  `reelcore_poll_decoder`'s time counts as decoding. reel_test: fakes
-  of both SWIs, checking the word is polled with and cleared, and the
-  clock held while playing and put back.
+  SWI nothing changes. The hold is shared the way MWC build 83 shares
+  it: Reel holds only if 'slow' differs from 'fast', and puts it back
+  only if it still equals 'fast' (so it never undoes MWC's hold or a
+  change the user made meanwhile); while another holder has it, Reel
+  asks again at each poll and takes over if they let go. Without
+  Portable_Speed2 (a Pi) it's asked once. The same Reel works with MWC
+  or without it (MWC's developer guide rule). The log line adds the
+  time spent updating, and `reelcore_poll_decoder`'s time counts as
+  decoding. reel_test: fakes of both SWIs, checking the word is polled
+  with and cleared, the clock held while playing and put back, an
+  'MWC' holding and letting go, the user changing 'slow' mid-hold
+  (never overwritten), and a run with neither SWI present.
 - **riscos-reelhwaccel devkit 0.2.37 (hwvideo 0.4.1); the ARMX6's VPU
   frames copied out.** On the ARMX6 the VPU now decodes the next picture
   while Reel converts and draws (it was waited for: Reel's "decode" was

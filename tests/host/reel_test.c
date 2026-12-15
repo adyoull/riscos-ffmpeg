@@ -82,6 +82,13 @@ static int mwc_given;                       /* ... a word given at all */
 static int pw_polls, pw_sent, pw_cleared;   /* polls with it as the poll word; event 13 given; then cleared */
 static int cpu_slow = 2, cpu_fast = 0;      /* Portable_Speed2's indices */
 static int held_polls, put_back;            /* polls with 'slow' held at 'fast' (a video playing); the user's put back */
+/* Other holders of 'slow' (as MWC build 83 does: hold only if slow != fast, put back only if still equal):
+   after Reel's first put-back an 'MWC' holds it for 40 polls, then lets go; during Reel's third hold
+   the user changes 'slow' to 1. Reel must never put a 'slow' back over someone else's change. */
+static int mwc_holding, mwc_held_polls, mwc_done, mwc_saved;
+static int user_changed, trampled, reheld;
+static int no_mwc;      /* REEL_TEST_NO_MWC: neither MWC nor Portable_Speed2 (a Pi, or MWC not loaded): Reel the same */
+static int speed_calls; /* Portable_Speed2 calls made anyway */
 
 #define WIN 0x100
 #define FULL 0x200
@@ -1905,12 +1912,24 @@ static void final_checks(void)
     CHECK(clip_ok, "a plot wasn't clipped to the picture");
     printf("  %d updates, %d plots, window %dx%d, %d acks\n", updates, plots, opened_w, opened_h, acks);
 #endif
-    printf("  MWC's forward word: %d polls with it, event 13 %s; the ARMX6's 'slow' held at 'fast' over %d polls, "
-           "put back %d times\n", pw_polls, pw_cleared ? "cleared it" : "not cleared", held_polls, put_back);
-    CHECK(mwc_given && pw_polls > 20 && pw_cleared, "MWC's forward word: given %d, %d polls with it, event 13 cleared it %d",
-          mwc_given, pw_polls, pw_cleared);
-    CHECK(held_polls > 20 && put_back > 0, "'slow' held at 'fast' over %d polls (playing), put back %d times (not playing)",
-          held_polls, put_back);
+    if (no_mwc) {
+        printf("  Without MWC or Portable_Speed2: forward word given %d, %d polls with one, 'slow' held over %d polls, "
+               "Portable_Speed2 asked %d times (once: then known absent)\n", mwc_given, pw_polls, held_polls, speed_calls);
+        CHECK(!mwc_given && !pw_polls && !held_polls && speed_calls == 1, "without MWC: forward word given %d, "
+              "%d polls with one, 'slow' held over %d polls, Portable_Speed2 asked %d times",
+              mwc_given, pw_polls, held_polls, speed_calls);
+    } else {
+        printf("  MWC's forward word: %d polls with it, event 13 %s; the ARMX6's 'slow' held at 'fast' over %d polls, "
+               "put back %d times\n", pw_polls, pw_cleared ? "cleared it" : "not cleared", held_polls, put_back);
+        CHECK(mwc_given && pw_polls > 20 && pw_cleared, "MWC's forward word: given %d, %d polls with it, event 13 cleared it %d",
+              mwc_given, pw_polls, pw_cleared);
+        CHECK(held_polls > 20 && put_back > 0, "'slow' held at 'fast' over %d polls (playing), put back %d times (not playing)",
+              held_polls, put_back);
+        printf("  Other holders: Reel took 'slow' %d times after 'MWC' let go; the user changed it %d, "
+               "put back over someone else's %d times\n", reheld, user_changed, trampled);
+        CHECK(reheld > 0 && user_changed && !trampled, "other holders: held %d times after 'MWC', user changed %d, "
+              "put back over someone else's %d times", reheld, user_changed, trampled);
+    }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     fflush(stdout);
     _exit(fails ? 1 : 0);
@@ -1986,14 +2005,23 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
         if (in->r[0] == 7) { free((void *)(intptr_t)in->r[2]); return NULL; }
         return &err;
     case 0x5E718:                                                         /* MWC_SetForwardWord */
+        if (no_mwc)
+            return &err;
         mwc_word = (volatile int *)(intptr_t)in->r[0];
         mwc_given |= mwc_word != NULL;
         return NULL;
     case 0x62FCE:                                                         /* Portable_Speed2 */
+        speed_calls++;
+        if (no_mwc)
+            return &err;
         if (in->r[0] == 9) { out->r[1] = cpu_slow; out->r[2] = cpu_fast; return NULL; }
         if (in->r[0] == 8) {
             if (cpu_slow == cpu_fast && in->r[1] == 2)
                 put_back++;
+            if (in->r[1] != cpu_fast && cpu_slow != cpu_fast)
+                trampled++;                     /* a 'slow' put back over someone else's */
+            if (in->r[1] == cpu_fast && mwc_done)
+                reheld++;
             cpu_slow = in->r[1];
             return NULL;
         }
@@ -2285,6 +2313,22 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
             pw_polls++;
         if (cpu_slow == cpu_fast)
             held_polls++;
+        if (no_mwc)
+            ;
+        else if (put_back == 1 && !mwc_done && !mwc_holding && cpu_slow != cpu_fast) {
+            mwc_saved = cpu_slow;               /* 'MWC' holds it */
+            cpu_slow = cpu_fast;
+            mwc_holding = 1;
+        } else if (mwc_holding && ++mwc_held_polls > 40) {
+            if (cpu_slow == cpu_fast)
+                cpu_slow = mwc_saved;           /* and lets go */
+            mwc_holding = 0;
+            mwc_done = 1;
+        }
+        if (!no_mwc && put_back == 2 && cpu_slow == cpu_fast && !mwc_holding && !user_changed) {
+            cpu_slow = 1;                       /* the user changes 'slow' while Reel holds it */
+            user_changed = 1;
+        }
         if (pw_sent && !*mwc_word)
             pw_cleared = 1;
         if (pw_polls == 50 && !pw_sent && mwc_word) {   /* a thread wants core 0: the poll word set */
@@ -2318,6 +2362,7 @@ int main(int argc, char **argv)
     snprintf(fvar_name[fvar_n], sizeof(fvar_name[0]), "Alias$@RunType_BF8");
     snprintf(fvar_val[fvar_n++], sizeof(fvar_val[0]), "/fake/!%sX %%*0", APP_NAME);
     base_url = getenv("REEL_TEST_URL");
+    no_mwc = getenv("REEL_TEST_NO_MWC") != NULL;
     (void)title;
     strcpy(choices_dir, "/tmp/reelchoicesXXXXXX");                        /* a fresh Choices directory */
     if (!mkdtemp(choices_dir))
