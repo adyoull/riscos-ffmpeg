@@ -3,7 +3,8 @@
 # shell script with licence text, then a bzip2 tar holding COPYING,
 # SCR.txt, firmware/vpu/vpu_fw_imx6q.bin and vpu_fw_imx6d.bin, other
 # firmware to skip, and a member with a GNU long name. (NXP's own file
-# can't be used: its licence.) Its firmware is random bytes, so the
+# can't be used: its licence.) Its names start ./ as NXP's do (the gzip
+# one's don't). Its firmware is random bytes, so the
 # firmware's sha256 is given (--fw-sha).
 #   1. downloaded over http, accepted (--yes): the firmware, the licence,
 #      SCR and a ReadMe installed, the firmware as in the archive;
@@ -35,7 +36,7 @@ head -c 3000000 /dev/urandom > "$P/firmware/hdmi/big.bin"
 echo x > "$P/firmware/a-directory-with-a-name-long-enough-to-need-a-gnu-long-name-header-in-the-tar-archive/file.bin"
 FW_SHA=$(sha256sum "$P/firmware/vpu/vpu_fw_imx6q.bin" | cut -d' ' -f1)
 script() { printf '#!/bin/sh\n# self-extractor stand-in\ncat <<EOT\nEND USER LICENCE TEXT ... BZh91AY no archive here\nEOT\ntail -n +9 "$0" | tar xj\nexit 0\n'; }
-{ script; tar -C "$T/src" --format=gnu -cjf - firmware-imx-8.11; } > "$T/fw.bin"
+{ script; tar -C "$T/src" --format=gnu -cjf - .; } > "$T/fw.bin"     # (./firmware-imx-8.11/..., as NXP's)
 { script; tar -C "$T/src" --format=gnu -czf - firmware-imx-8.11; } > "$T/fwgz.bin"
 { script; head -c 100000 /dev/urandom; } > "$T/none.bin"
 

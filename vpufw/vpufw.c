@@ -255,7 +255,10 @@ static uint64_t octal(const uint8_t *p, int n)
 
 static int wanted_member(const char *name)
 {
-    size_t len = strlen(name);
+    size_t len;
+    while (name[0] == '.' && name[1] == '/')   /* (NXP's: ./firmware-imx-8.11/COPYING) */
+        name += 2;
+    len = strlen(name);
     for (int i = 0; i < F_N; i++) {
         size_t sl = strlen(wanted[i].suffix);
         if (len > sl && !strcmp(name + len - sl, wanted[i].suffix) &&
