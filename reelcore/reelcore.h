@@ -537,6 +537,11 @@ void *reelcore_attachment(const ReelCore *v);
    so one left open holds the VideoCore's memory, and every later hardware
    decode fails, until a restart. (They're closed at a normal exit anyway.)
    Nothing to do in a build without them. */
+/* A hardware decoder that only works when called (the ARMX6's VPU) given
+   a call between the player's own steps, such as after converting a
+   picture and after drawing it: pictures it has finished are queued and
+   its next started. Cheap; does nothing for other decoders. */
+void reelcore_poll_decoder(ReelCore *v);
 void reelcore_hw_close_all(void);
 
 #ifdef __cplusplus

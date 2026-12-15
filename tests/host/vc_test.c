@@ -24,8 +24,9 @@
  *   - h264_reelhw (patch 0033, any machine's hardware decoder) is asked
  *     for first: taken when it opens (h264_vchiq not asked), h264_vchiq
  *     when it refuses; on the ARMX6's VPU (hwvideo's coda, a stand-in
- *     probe) its frames are copied out (zero_copy 0) and drop_before is
- *     never set (hwvideo 0.4.1 output nothing after it), on a Pi not. (Absent from the host's FFmpeg otherwise, as from a
+ *     probe) its frames are copied out (zero_copy 0), on a Pi not; and
+ *     reelcore_poll_decoder between pictures (as Reel calls it) queues
+ *     the pictures the VPU has finished. (Absent from the host's FFmpeg otherwise, as from a
  *     build without hwvideo.)
  * Media info says which decoder it is, and so do the stats (Reel's
  * picture panel and Media info's Decoded row).
@@ -58,6 +59,12 @@ static int fail_in_send;
 /* h264_reelhw's stand-in: 0 absent, 1 present, 2 present but refusing at open */
 static int reelhw_mode, asked_rhw, pending_refuse;
 static int zero_copy = -1;                   /* h264_reelhw's zero_copy, as asked (-1 not) */
+static int poll_after_picture;               /* reelcore_poll_decoder after each new picture, as Reel does */
+static int poll_gained;                      /* ... pictures it queued */
+/* the VPU's way (hwvideo's coda): a picture finished is handed out only by
+   a later call (the call that finds it done); this one starts the next */
+static int vpu_async;
+static AVFrame *vpu_held;
 #ifdef REELCORE_HWVIDEO
 /* hwvideo's probe, for the backend h264_reelhw would use: this one */
 #include <hwvideo.h>
@@ -418,6 +425,18 @@ int __wrap_avcodec_receive_frame(AVCodecContext *c, AVFrame *f)
     int r;
     if (c == vc_ctx && failed)
         return fail_in_send ? AVERROR(EAGAIN) : fail_err;
+    if (c == vc_ctx && vpu_async) {
+        if (vpu_held) {
+            av_frame_move_ref(f, vpu_held);
+            av_frame_free(&vpu_held);
+            return 0;
+        }
+        vpu_held = av_frame_alloc();
+        r = __real_avcodec_receive_frame(c, vpu_held);
+        if (r < 0)
+            av_frame_free(&vpu_held);
+        return r < 0 ? r : AVERROR(EAGAIN);  /* (started: done by the next call) */
+    }
     if (c == vc_ctx && burst) {
         for (;;) {
             if (releasing && stash_n) {
@@ -610,6 +629,13 @@ static void play(const char *clip, int flags, run_t *out)
             seek_at = -1;
             out->last = -1;
             continue;
+        }
+        if (r == REELCORE_NEW_FRAME && poll_after_picture) {
+            ReelCoreStats p0, p1;
+            reelcore_stats(v, &p0);
+            reelcore_poll_decoder(v);
+            reelcore_stats(v, &p1);
+            poll_gained += p1.pictures_waiting - p0.pictures_waiting;
         }
         if (r == REELCORE_NEW_FRAME) {
             double at = reelcore_position(v);   /* a picture skipped: a jump of over 1.5 frames */
@@ -903,15 +929,17 @@ int main(int argc, char **argv)
        so no out_buffers; on a Pi (vcdec): zero copy, as h264_vchiq */
     reelhw_mode = 1;
     fake_backend = "coda";
-    slow = 0.06;                             /* (behind: drop_before would be set) */
+    poll_after_picture = vpu_async = 1;
+    poll_gained = 0;
     play(argv[1], 0, &a);
-    slow = 0;
-    printf("  h264_reelhw on coda, slow: decoder %s, zero_copy %d, out_buffers %d, stats %d, drop_before set %d times\n",
-           decoder_line(a.info), zero_copy, out_buffers, a.decoder, drop_sets);
+    poll_after_picture = vpu_async = 0;
+    av_frame_free(&vpu_held);
+    printf("  h264_reelhw on coda: decoder %s, zero_copy %d, out_buffers %d, stats %d; polled between pictures: %d queued\n",
+           decoder_line(a.info), zero_copy, out_buffers, a.decoder, poll_gained);
     CHECK(!strcmp(decoder_line(a.info), "i.MX6 VPU (h264_reelhw)") && zero_copy == 0 && out_buffers == -1 &&
-          a.decoder == REELCORE_DECODER_IMX6_VPU && a.end && !drop_sets,
-          "h264_reelhw on coda: '%s', zero_copy %d, out_buffers %d, stats %d, end %d, drop_before set %d times (want 0)",
-          decoder_line(a.info), zero_copy, out_buffers, a.decoder, a.end, drop_sets);
+          a.decoder == REELCORE_DECODER_IMX6_VPU && a.end && a.decoded == ref.decoded && poll_gained > 0,
+          "h264_reelhw on coda: '%s', zero_copy %d, out_buffers %d, stats %d, end %d, %u decoded, %d queued by polls",
+          decoder_line(a.info), zero_copy, out_buffers, a.decoder, a.end, a.decoded, poll_gained);
     fake_backend = "vcdec";
     play(argv[1], 0, &a);
     printf("  h264_reelhw on vcdec: decoder %s, zero_copy %d, out_buffers %d\n", decoder_line(a.info), zero_copy, out_buffers);

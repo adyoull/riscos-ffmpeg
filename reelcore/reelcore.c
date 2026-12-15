@@ -3991,12 +3991,6 @@ static void vc_drop(ReelCore *v)
     double before = -1;
     int64_t want = INT64_MIN;
     AVRational tb = v->vst->time_base;
-    /* Not on the ARMX6's VPU: with riscos-reelhwaccel's devkit 0.2.37
-       (hwvideo 0.4.1) no picture came out once drop_before was set, though
-       the VPU decoded every one (Reel mwc23 on the ARMX6, 15 Dec 2026).
-       Late pictures are copied out and passed over here instead. */
-    if (v->vc_vpu)
-        return;
     if (v->seek_target >= 0 && !v->bstep)
         before = v->seek_target - 0.001;     /* (queue_picture throws those away) */
     else if (!v->paused && v->cur && !v->need_first && v->seek_target < 0 && !v->slip) {
@@ -7499,6 +7493,25 @@ void reelcore_attach(ReelCore *v, void *data, void (*release)(void *data))
 }
 
 void *reelcore_attachment(const ReelCore *v) { return v->attach; }
+
+/* The ARMX6's VPU (hwvideo's coda, polled) only goes on to its next
+   picture when the decoder is called: Reel called it once a picture, and
+   each picture waited about 70 ms after the VPU had finished it (91 ms a
+   run against ffmpeg's 21; riscos-reelhwaccel, 15 Dec 2026). The player
+   calls this between its own steps (after converting, after drawing):
+   pictures finished are taken into the queue while there's room, and the
+   next is started. Cheap when none has finished; nothing for other decoders. */
+void reelcore_poll_decoder(ReelCore *v)
+{
+    int r;
+    if (!v || !v->ready || !v->vc || !v->vc_vpu || v->vc_failed || v->paused || v->eof_video || v->qn >= vc_room(v))
+        return;
+    r = receive_all(v, v->vdec, 1);
+    if (r == AVERROR_EXTERNAL) {
+        v->vc_failed = 1;                  /* switched at the next update: see hw_fallback */
+        av_log(NULL, AV_LOG_WARNING, "reelcore: the %s failed: decoding on the ARM from here\n", v->vc_name);
+    }
+}
 
 void reelcore_hw_close_all(void)
 {

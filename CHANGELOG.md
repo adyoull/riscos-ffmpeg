@@ -15,11 +15,16 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   Pi). reelcore asks h264_reelhw for copies (`zero_copy` 0) on the VPU:
   its picture buffers are uncached, quick to copy a row at a time and
   slow for swscale's small loads (converting 720p from them took 19.8 ms
-  a picture; copied, 10.4). No drop_before on the VPU: with hwvideo
-  0.4.1 no picture came out once it was set (Reel on the ARMX6, told to
-  riscos-reelhwaccel). vc_test: copies and no drop_before on the VPU
-  (behind), zero copy on the VideoCore (a stand-in hwvideo probe;
-  mutation-checked).
+  a picture; copied, 10.4). Devkit 0.2.38 (hwvideo 0.4.2): drop_before
+  catches up on the VPU (with 0.4.1 no picture came out once it was
+  set, as Reel found on the ARMX6). `reelcore_poll_decoder` (new): the
+  VPU only starts its next picture when called, and Reel called once a
+  picture, so each waited about 70 ms after it was done (91 ms a run
+  against ffmpeg's 21); Reel and ReelEGL now call it after converting a
+  picture and after drawing it. vc_test: copies on the VPU, zero copy on
+  the VideoCore (a stand-in hwvideo probe), and a VPU stand-in that hands
+  a picture out only on a later call, polled between pictures
+  (mutation-checked).
 - **!VPUFirmware: NXP's i.MX6 VPU firmware fetched for the ARMX6.** The
   firmware the ARMX6's hardware H.264 decoder needs (vpu_fw_imx6q) can't be
   shipped: it's NXP's, under NXP's licence. !VPUFirmware (in the Reel

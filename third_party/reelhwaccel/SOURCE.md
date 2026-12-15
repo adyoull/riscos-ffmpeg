@@ -14,6 +14,12 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.38, `riscos-reelhwaccel-devkit-0.2.38.tgz` (sha256
+  ff3e2e2d40cf427bc3caefb3addbff649c34445c6a79616f0d90ea745fbcd49d, dist/r84):
+  hwvideo 0.4.2. On the ARMX6, once a picture has been dropped as late
+  (drop_before), a receive waits for the runs under way (at most 20 cs a
+  call) until one is on time: with 0.4.1 a player calling once a picture
+  never caught up, and no picture came out. Patch 0033 unchanged.
 - Devkit 0.2.37, `riscos-reelhwaccel-devkit-0.2.37.tgz` (sha256
   b25ce9b7772a43eb32b5342b82aeadfad108c2385f2fefdacf35ac7a7e364185, from
   the devkit's dist/r83, before its GitHub release; includes 0.2.35 and

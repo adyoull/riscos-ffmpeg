@@ -2213,6 +2213,7 @@ static int show_frame_now(void)
         return 0;
     }
     pic_refresh();                      /* ffegl_draw_surface + eglSwapBuffers */
+    reelcore_poll_decoder(S.v);         /* (the ARMX6's VPU: its next picture started) */
     return 0;
 #else
     int b[11], x, y, rw, rh;
@@ -2229,6 +2230,7 @@ static int show_frame_now(void)
            after 50 ms: a machine whose counter doesn't move. */
         if (!spw.ready) {
             sprite_draw_frame();
+            reelcore_poll_decoder(S.v);  /* (the ARMX6's VPU: its next picture started) */
             spw.ready = 1;
             spw.vsync = ov_vsyncs();
             spw.cs = now_cs();
@@ -2239,6 +2241,7 @@ static int show_frame_now(void)
     } else {
         spw.ready = 0;
         sprite_draw_frame();
+        reelcore_poll_decoder(S.v);     /* (the ARMX6's VPU: its next picture started) */
     }
     if (bars.drawn && bars.shown &&
         reelcore_place(S.v, S.spr_w, S.spr_h, pic_flags_of[S.pic_mode], &x, &y, &rw, &rh) == 0) {
@@ -2253,6 +2256,7 @@ static int show_frame_now(void)
     if (swi(Wimp_UpdateWindow, &r))
         return 0;
     draw_rects(w, b, r.r[0], 1);
+    reelcore_poll_decoder(S.v);
     return 0;
 #endif
 }
