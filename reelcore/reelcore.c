@@ -3886,7 +3886,8 @@ static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
 }
 
 /* 1 if the decoder took pkt, 0 if it's to be sent again later (its input
-   full and the pictures waiting are QROOM) */
+   full and the pictures waiting are QROOM, or its input still full after
+   16 tries) */
 static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int video)
 {
     int ret, r = 0;
@@ -3911,8 +3912,9 @@ static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int vi
                 v->t_send += av_gettime_relative() - ts;
         }
     }
-    if (r == 2 && ret == AVERROR(EAGAIN))
-        return 0;                          /* kept for later: the queue is full */
+    if (ret == AVERROR(EAGAIN) && (r == 2 || (r == 0 && video)))
+        return 0;                          /* kept for later: the queue full, or the decoder's input
+                                              still full after 16 tries (it was taken as sent, and lost) */
     if (!r && (ret >= 0 || ret == AVERROR_EOF || ret == AVERROR(EAGAIN)))
         r = receive_all(v, dec, video);
     else if (!r && ret < 0)

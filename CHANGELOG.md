@@ -5,6 +5,12 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **reelcore: a packet a hardware decoder kept refusing is no longer
+  lost.** When the decoder's input stayed full through all 16 tries in
+  one go (with no picture given back meanwhile), the packet was counted
+  as sent and dropped; it's now kept and sent again at the next update.
+  vc_test: a stand-in refusing each packet 20 times running decodes every
+  picture (it decoded none before).
 - **riscos-reelhwaccel devkit 0.2.40 (hwvideo 0.5.1).** The ARMX6's VPU
   no longer "stops answering" mid-file when Reel feeds it at full speed
   (it's told of every packet sent during a run), and pictures no longer

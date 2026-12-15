@@ -50,6 +50,7 @@ static int fails;
 
 static int out_buffers = -1;                 /* asked of h264_vchiq (zero-copy: devkit 0.2.1) */
 static int asked, pending, refuse_open, refuse_send, fail_after = -1, refused, vc_frames, failed;
+static int refuse_many, refused_n;     /* each packet refused this many times running, nothing given meanwhile */
 static int asked_hb, output_8bit = -1, fail_err = AVERROR_EXTERNAL;   /* hevc_hwdec's stand-in */
 static int prealloc_frames = -1;             /* ... and its prealloc_frames (devkit 0.2.28) */
 static int spare_frames = -1;                /* hevc_hwdec's spare_frames, as asked (devkit 0.2.15) */
@@ -413,6 +414,11 @@ int __wrap_avcodec_send_packet(AVCodecContext *c, const AVPacket *p)
         return fail_err;
     if (c == vc_ctx && burst && releasing)
         return AVERROR(EAGAIN);              /* its input full while it hands pictures over */
+    if (c == vc_ctx && p && refuse_many) {
+        if (++refused_n <= refuse_many)
+            return AVERROR(EAGAIN);          /* (more than reelcore's 16 tries in one go) */
+        refused_n = 0;
+    }
     if (c == vc_ctx && p && refuse_send) {
         if (!refused) { refused = 1; return AVERROR(EAGAIN); }   /* full: the same packet again later */
         refused = 0;
@@ -845,6 +851,16 @@ int main(int argc, char **argv)
         bump_at = -1;
     }
     refuse_send = 0;
+
+    /* its input full for longer: each packet refused 20 times running with
+       no picture given meanwhile (more than the 16 tries reelcore makes in
+       one go): the packet kept for later, not lost */
+    refuse_many = 20;
+    play(argv[1], 0, &a);
+    refuse_many = 0;
+    printf("  VideoCore, every packet refused 20 times running: %u decoded of %u, end %d\n", a.decoded, ref.decoded, a.end);
+    CHECK(a.end && a.decoded == ref.decoded, "refused 20 times: %u decoded of %u, end %d (packets lost?)", a.decoded,
+          ref.decoded, a.end);
 
     /* bursts of 16 pictures, packets refused while it hands them over */
     burst = 1;
