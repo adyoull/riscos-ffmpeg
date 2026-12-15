@@ -5,6 +5,8 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel: a crash says so in the log** ("crashed: signal 11 (SIGSEGV)"),
+  before the hardware and the clock are given back.
 - **Reel: `Reel$ClockHold 0`** leaves the CPU's 'slow' speed alone (for
   finding whether the clock hold plays a part in a problem).
 - **reelcore: a packet a hardware decoder kept refusing is no longer

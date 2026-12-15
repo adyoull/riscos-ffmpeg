@@ -481,6 +481,8 @@ static void lg_soon(const char *fmt, ...)    /* flushed within a second */
    fails), and the warnings before it written at last; then as before */
 static void on_crash(int sig)
 {
+    lg("crashed: signal %d (%s)", sig, sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL" :
+       sig == SIGFPE ? "SIGFPE" : sig == SIGABRT ? "SIGABRT" : "?");   /* (said first: the log can be all that's left) */
     reelcore_hw_close_all();
     machine_restore();
     if (logf)
