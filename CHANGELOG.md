@@ -5,6 +5,8 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel: `Reel$ClockHold 0`** leaves the CPU's 'slow' speed alone (for
+  finding whether the clock hold plays a part in a problem).
 - **reelcore: a packet a hardware decoder kept refusing is no longer
   lost.** When the decoder's input stayed full through all 16 tries in
   one go (with no picture given back meanwhile), the packet was counted

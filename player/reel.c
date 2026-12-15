@@ -6005,6 +6005,13 @@ int reel_main(int argc, char **argv)
     log_open();
     fwd_word_init();
     atexit(machine_restore);
+    {
+        const char *e = getenv(APP "$ClockHold");
+        if (e && !strcmp(e, "0")) {
+            cpu.absent = 1;             /* (as without Portable_Speed2: never asked) */
+            lg(APP "$ClockHold 0: the CPU's 'slow' speed left alone");
+        }
+    }
 #ifndef REEL_EGL
     {
         const char *e = getenv(APP "$DirectDraw");

@@ -1982,7 +1982,9 @@ static void final_checks(void)
     if (no_mwc) {
         printf("  Without MWC or Portable_Speed2: forward word given %d, %d polls with one, 'slow' held over %d polls, "
                "Portable_Speed2 asked %d times (once: then known absent)\n", mwc_given, pw_polls, held_polls, speed_calls);
-        CHECK(!mwc_given && !pw_polls && !held_polls && speed_calls == 1, "without MWC: forward word given %d, "
+        const char *ch = getenv(APP_NAME "$ClockHold");
+        int want_calls = ch && !strcmp(ch, "0") ? 0 : 1;   /* (Reel$ClockHold 0: not even asked) */
+        CHECK(!mwc_given && !pw_polls && !held_polls && speed_calls == want_calls, "without MWC: forward word given %d, "
               "%d polls with one, 'slow' held over %d polls, Portable_Speed2 asked %d times",
               mwc_given, pw_polls, held_polls, speed_calls);
     } else {
