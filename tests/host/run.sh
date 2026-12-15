@@ -444,9 +444,9 @@ echo "== mkv_seek_test (an MKV without Cues: far seeks find their place by the b
 $CC -DFAKE_SSB -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -I$HERE -c "$HERE/reel_test.c" -o "$O/reel_ssb_test.o"
 arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=fflush -o "$O/reel_ssb_test" "$O/reel_ssb_test.o" "$O/reel.o" "$O/sources.o" \
   "$O/reelcore_ssb.o" "$O/fake_sdl_only.o" $LIBS 2>/dev/null
-echo "== reel_ssb_test (the player, sound through SharedSoundBuffer)"
+echo "== reel_ssb_test (the player, sound through SharedSoundBuffer; Reel\$DirectDraw 0: every picture plotted)"
 rm -f "$O/reel_ssb.log"
-env 'Reel$Log'="$O/reel_ssb.log" "$TOP/tests/qemu/aligntrap.sh" "$O/reel_ssb_test" "$SAMPLES/long_h264_aac_322_184.mp4" "$SAMPLES/h264_aac_640_360.mp4" "$SAMPLES/twoaudio_h264_aac_322_184.mp4" 2>&1 |
+env 'Reel$Log'="$O/reel_ssb.log" 'Reel$DirectDraw'=0 "$TOP/tests/qemu/aligntrap.sh" "$O/reel_ssb_test" "$SAMPLES/long_h264_aac_322_184.mp4" "$SAMPLES/h264_aac_640_360.mp4" "$SAMPLES/twoaudio_h264_aac_322_184.mp4" 2>&1 |
   grep -v "swscaler\|reelcore: \|ffegl: " || bad=1
 # the log (Reel$Log): what was opened, the sound stream, the once-a-second lines, quit
 for want in "Reel log" "module SharedSoundBuffer" "open .*long_h264_aac_322_184" "playing: h264" \

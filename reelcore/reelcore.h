@@ -411,6 +411,11 @@ int reelcore_set_audio_track(ReelCore *v, int track);
 int reelcore_draw_pixels(ReelCore *v, void *pixels, int pitch, int w, int h,
                       int bgr, int flags);
 
+/* 1 if reelcore_draw_pixels blends something over the picture now (the
+   stats panel, a subtitle): it reads back the pixels under them, which is
+   slow from screen memory. */
+int reelcore_layers_shown(const ReelCore *v);
+
 /* Where reelcore_draw_pixels puts the picture in w x h with these flags:
    x, y (from the top left) and rw x rh; the rest is bars. 0, or
    AVERROR(EAGAIN) before the first frame. */

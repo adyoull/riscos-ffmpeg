@@ -5,6 +5,23 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel: pictures converted straight into screen memory.** When nothing
+  is over the picture (Wimp_UpdateWindow's first rectangle is all of
+  it), its bars are on screen already and no subtitle or stats panel is
+  blended over it, Reel converts each picture into the screen itself
+  instead of into its sprite and then plotting the sprite: one 3.7 MB
+  copy less a 720p picture (8 MB full screen). The sprite is brought up
+  to date only when a redraw needs it. Full screen with Vsync still goes
+  through the sprite (plotted after the refresh). `Reel$DirectDraw 0`
+  switches it off. The log's "draw" is now just putting the picture on
+  the screen, in microseconds (it was in centiseconds and also counted
+  the conversion and the VPU's copy-out, which "convert" and "decode"
+  count already), and says how many went straight to the screen.
+  reel_test: a fake screen the plots copy into; pictures written
+  straight in are counted, and a redraw after one (the sprite converted
+  afresh and plotted over it) must not change the screen; the picture
+  checks read the screen when that's where it went; the first
+  reel_ssb_test run keeps it off.
 - **Reel: MWC's forward word and the ARMX6's clock.** Where MWC is
   loaded Reel gives it a poll word (`MWC_SetForwardWord`, cleared on
   event 13 and given back as 0 on quit) and polls with it, so MWC can

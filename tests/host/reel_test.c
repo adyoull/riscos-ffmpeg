@@ -47,10 +47,18 @@ static const uint8_t *reel_test_sprite(int *w, int *h, int *rows)
     *rows = *h;
     return fake_shown;
 }
+static const uint8_t *reel_test_picture(int *w, int *h, int *pitch)
+{
+    int rows;
+    const uint8_t *p = reel_test_sprite(w, h, &rows);
+    *pitch = *w * 4;
+    return p;
+}
 #define PLOTS (plots + fake_swaps + fake_plots)
 #define FRAMES_DRAWN fake_swaps
 #else
 const uint8_t *reel_test_sprite(int *w, int *h, int *rows);
+const uint8_t *reel_test_picture(int *w, int *h, int *pitch);
 #define PLOTS plots
 #define FRAMES_DRAWN updates
 #endif
@@ -109,6 +117,56 @@ static char info_seen[8192];          /* what Wimp_TextOp drew in the info windo
 static int drawing_info;
 static int plots, plots_full, clip_ok = 1, updates, acks, reports, keys_passed, last_mask;
 static int caret_win;
+
+/* The screen (32bpp, SCR_W x SCR_H): OS_ReadVduVariables gives Reel its
+   address, plots copy the sprite into it (clipped), and Reel may convert
+   a picture straight into it. direct_changes: the screen changed with no
+   plot since (a picture written straight in). A redraw after one plots
+   the sprite (converted afresh) over it: the screen must not change then,
+   or the picture went to the wrong place. */
+static uint32_t *fake_fb;
+static int clip_box[4];                         /* VDU 24's, OS units, inclusive */
+static unsigned fb_hash, fb_plots_seen;
+static int direct_changes, direct_since_plot, redraw_checks, redraw_moved;
+static uint32_t *redraw_before;
+
+static uint32_t *fb(void)
+{
+    if (!fake_fb)
+        fake_fb = calloc((size_t)SCR_W * SCR_H, 4);
+    return fake_fb;
+}
+
+static void fb_plot(const int *spr, int x, int y)
+{
+    int w = spr[4] + 1, rows = spr[5] + 1;
+    const uint32_t *px = (const uint32_t *)(spr + spr[8] / 4);
+    /* pixel (i, j) (j from the top) covers OS x + 2i, y + 2(rows - 1 - j) */
+    for (int j = 0; j < rows; j++) {
+        int yo = y + 2 * (rows - 1 - j), row = SCR_H - 1 - yo / 2;
+        if (yo < clip_box[1] || yo > clip_box[3] || row < 0 || row >= SCR_H)
+            continue;
+        for (int i = 0; i < w; i++) {
+            int xo = x + 2 * i;
+            if (xo < clip_box[0] || xo > clip_box[2] || xo / 2 >= SCR_W || xo < 0)
+                continue;
+            fb()[(size_t)row * SCR_W + xo / 2] = px[(size_t)j * w + i];
+        }
+    }
+}
+
+static void fb_look(void)                       /* at each poll */
+{
+    unsigned h = 0;
+    for (size_t k = 0; k < (size_t)SCR_W * SCR_H; k += 61)
+        h = h * 31 + fb()[k];
+    if (h != fb_hash && fb_plots_seen == (unsigned)plots) {
+        direct_changes++;
+        direct_since_plot = 1;
+    }
+    fb_hash = h;
+    fb_plots_seen = plots;
+}
 static int icon_box[12][4], mini_box[12][4];
 static int drag_win, drag_type;         /* the last Wimp_DragBox */
 static int mini_created, mini_open, mini_nicons, mini_tops, main_w, main_h;
@@ -266,12 +324,12 @@ static int next_is_null(void)
    draws it with the picture size chosen */
 static void check_picture(const char *what)
 {
-    int w, h, rows, bad = 0;
-    const uint8_t *px = reel_test_sprite(&w, &h, &rows);
+    int w, h, pitch, bad = 0;
+    const uint8_t *px = reel_test_picture(&w, &h, &pitch);
     uint8_t *want = malloc((size_t)w * h * 4);
     reelcore_draw_pixels(reel_test_video(), want, w * 4, w, h, 0, reel_test_pic_flags());
     for (int i = 0; px && i < w * h; i++)
-        bad += memcmp(px + i * 4, want + i * 4, 3) != 0;
+        bad += memcmp(px + (size_t)(i / w) * pitch + (i % w) * 4, want + i * 4, 3) != 0;
     CHECK(px && !bad, "%s: picture %dx%d, %d pixels differ", what, w, h, bad);
     free(want);
 }
@@ -1908,7 +1966,16 @@ static void final_checks(void)
     CHECK(fake_swaps > 20 && fake_plots > 0, "frames: %d swaps, %d redraw plots", fake_swaps, fake_plots);
     printf("  %d swaps, %d redraw plots, window %dx%d, %d acks\n", fake_swaps, fake_plots, opened_w, opened_h, acks);
 #else
-    CHECK(updates > 20 && plots > 20, "frames: %d updates, %d plots", updates, plots);
+    {
+        const char *dd = getenv(APP_NAME "$DirectDraw");
+        int off = dd && !strcmp(dd, "0");
+        printf("  straight to the screen: %d pictures; %d redraws after one, %d moved the picture\n",
+               direct_changes, redraw_checks, redraw_moved);
+        CHECK(off ? !direct_changes && plots > 20 : direct_changes > 20 && redraw_moved == 0,
+              "straight to the screen (%s): %d pictures, %d plots, %d of %d redraws after one moved the picture",
+              off ? "off" : "on", direct_changes, plots, redraw_moved, redraw_checks);
+    }
+    CHECK(updates > 20 && plots > 0, "frames: %d updates, %d plots", updates, plots);
     CHECK(clip_ok, "a plot wasn't clipped to the picture");
     printf("  %d updates, %d plots, window %dx%d, %d acks\n", updates, plots, opened_w, opened_h, acks);
 #endif
@@ -1938,6 +2005,7 @@ static void final_checks(void)
 static int vis_pic_y0(int w) { return w == FULL ? st(w)[2] : st(w)[2] + 64; }
 
 static int pending_rect;
+
 
 #ifdef FAKE_SSB
 /* SharedSoundBuffer + StreamManager: plays what was added at the stream's
@@ -2278,6 +2346,13 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
     case 0x400C9: case 0x400C8: {                                         /* Update/RedrawWindow */
         int w = b[0], *s = st(w);
         if (swi == 0x400C9) updates++;
+        if (swi == 0x400C8 && (w == WIN || w == FULL) && direct_since_plot) {
+            if (!redraw_before)                                           /* checked at GetRectangle */
+                redraw_before = malloc((size_t)SCR_W * SCR_H * 4);
+            memcpy(redraw_before, fb(), (size_t)SCR_W * SCR_H * 4);
+            redraw_checks++;
+            direct_since_plot = 2;
+        }
         if (swi == 0x400C9 && w == FULL) { full_updates++; memcpy(full_upd, b + 1, sizeof(full_upd)); }
         drawing_info = w == INFO;
         if (w == INFO && swi == 0x400C9) { info_updates++; info_seen[0] = 0; }
@@ -2287,18 +2362,36 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
         out->r[0] = (w == WIN && win_open) || (w == FULL && full_open) || (w == INFO && info_open) || (w == MINI && mini_open);
         return NULL;
     }
-    case 0x400CA: out->r[0] = 0; return NULL;                             /* GetRectangle: no more */
+    case 0x400CA:                                                         /* GetRectangle: no more */
+        if (direct_since_plot == 2) {
+            if (memcmp(redraw_before, fb(), (size_t)SCR_W * SCR_H * 4))
+                redraw_moved++;
+            direct_since_plot = 0;
+            fb_plots_seen = plots;
+        }
+        out->r[0] = 0;
+        return NULL;
     case 0x46: {                                                          /* OS_WriteN: VDU 24 */
         const unsigned char *v = (const unsigned char *)(intptr_t)in->r[0];
         int y0 = (short)(v[3] | v[4] << 8), y1 = (short)(v[7] | v[8] << 8);
         int w = full_open ? FULL : mini_open ? MINI : WIN;
         if (v[0] != 24 || y0 < vis_pic_y0(w) || y1 >= st(w)[4]) clip_ok = 0;
+        clip_box[0] = (short)(v[1] | v[2] << 8); clip_box[1] = y0;
+        clip_box[2] = (short)(v[5] | v[6] << 8); clip_box[3] = y1;
         return NULL;
     }
     case 0x2E: {                                                          /* OS_SpriteOp 52 */
         const int *spr = (const int *)(intptr_t)in->r[2];
         if (in->r[0] != 52 + 512 || spr[7] != 31 || spr[8] != 44) return &err;
         plots++;
+        fb_plot(spr, in->r[3], in->r[4]);
+        return NULL;
+    }
+    case 0x31: {                                                          /* OS_ReadVduVariables */
+        const int *vars = (const int *)(intptr_t)in->r[0];
+        int *vals = (int *)(intptr_t)in->r[1];
+        for (; *vars != -1; vars++, vals++)
+            *vals = *vars == 148 ? (int)(intptr_t)fb() : *vars == 6 ? SCR_W * 4 : 0;
         return NULL;
     }
     case 0x400E1:                                                         /* Wimp_PollIdle */
@@ -2307,6 +2400,7 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
             fake_time = in->r[2] / 100.0 - 0.02;                          /* slept: time passes */
         /* fallthrough */
     case 0x400C7: {                                                       /* Wimp_Poll */
+        fb_look();
         last_mask = in->r[0];
         last_poll_idle = swi == 0x400E1;
         if (mwc_word && (in->r[0] & 1 << 22) && in->r[3] == (intptr_t)mwc_word)

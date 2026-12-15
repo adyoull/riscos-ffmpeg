@@ -7007,6 +7007,11 @@ int reelcore_draw_pixels(ReelCore *v, void *pixels, int pitch, int w, int h, int
     }
 }
 
+int reelcore_layers_shown(const ReelCore *v)
+{
+    return v && (v->pan_rows > 0 || (v->sub_layer.rgba && v->sub_shown));
+}
+
 /* ---------------------------------------------------------------- options */
 
 int reelcore_set_speed(ReelCore *v, double speed)

@@ -257,7 +257,10 @@ static struct {
     int proginfo;                       /* Info on the icon bar menu: About this program */
     char info_title[80];
     unsigned st_nulls, draw_n;          /* for its stats: null events, pictures drawn ... */
-    unsigned draw_cs;                   /* ... and the time drawing them took */
+    double draw_ms;                     /* ... and the time drawing them took (Reel: putting them on the
+                                           screen, the conversion and the VPU not counted: those are
+                                           convert and decode; ReelEGL: all of it) */
+    unsigned direct_n;                  /* pictures converted straight into screen memory */
     int ov_cover_cs;                    /* when the overlay was last looked at for windows over it (no new pictures) */
     int ov_pending;                     /* a picture waiting for the overlay's next switch */
     unsigned ov_waited, ov_replaced;    /* for the stats: pictures that waited; replaced before shown */
@@ -788,6 +791,23 @@ static struct { int ready, vsync, cs, now; } spw;
    a picture). key: what they were drawn for; shown: plotted since. */
 static struct { int key[5], drawn, shown; } bars;
 
+/* Straight into screen memory: when nothing is over the picture (Wimp_
+   UpdateWindow's first rectangle is all of it), the bars are on screen
+   already and nothing is blended over it (reading screen memory back is
+   slow), the picture is converted into the screen itself, not into the
+   sprite and then plotted (a 720p plot took most of the ARMX6's 30-45 ms
+   "draw"). The sprite isn't touched then (stale): a redraw converts the
+   picture into it first. Reel$DirectDraw 0 switches it off. */
+static struct {
+    int off;                            /* Reel$DirectDraw 0 */
+    int stale;                          /* the sprite doesn't hold the picture on screen */
+    int said;                           /* logged the first time */
+#ifdef REEL_TEST
+    uint8_t *at;                        /* where the last one went (the sprite's top left), if all on the screen */
+    int pitch;
+#endif
+} direct;
+
 
 static void sprite_free(void)
 {
@@ -858,6 +878,7 @@ static void sprite_draw_frame(void)
         bars.drawn = bars.shown = 0;
     if (reelcore_draw_pixels(S.v, sprite_pixels(), S.spr_w * 4, S.spr_w, S.spr_h, S.trgb, flags) == 0) {
         S.have_frame = 1;
+        direct.stale = 0;
         memcpy(bars.key, key, sizeof(key));
         bars.drawn = 1;
     }
@@ -879,6 +900,55 @@ static void sprite_plot(int x, int y1, const box_t *clip)
     r.r[6] = 0;                         /* no scaling (the dpi matches the screen) */
     r.r[7] = 0;                         /* no translation: 16/32bpp screens */
     swi(OS_SpriteOp, &r);
+}
+
+/* Can this picture go straight into screen memory? (Its rectangle not
+   known yet: direct_draw decides that.) */
+static int direct_possible(void)
+{
+    int key[5];
+    if (direct.off || S.log2bpp != 5 || !S.v || !S.area || !bars.drawn || !bars.shown ||
+        reelcore_layers_shown(S.v))
+        return 0;
+    key[0] = S.spr_w; key[1] = S.spr_h; key[2] = S.pic_mode;
+    key[3] = reelcore_width(S.v); key[4] = reelcore_height(S.v);
+    return !memcmp(key, bars.key, sizeof(key));   /* (the bars on screen are this picture's) */
+}
+
+/* In Wimp_UpdateWindow's first rectangle b (window, visible box, scroll,
+   clip): if it holds all of want (the picture, work area OS units; area:
+   the sprite's box, bars and all), the picture converted into the screen
+   there and 1; else 0, nothing done. */
+static int direct_draw(const int *b, box_t want, box_t area)
+{
+    int ox = b[1] - b[5], oy = b[4] - b[6];          /* screen position of work area (0,0) */
+    int vars[3] = { 148, 6, -1 }, out[2];           /* ScreenStart, LineLength */
+    _kernel_swi_regs r;
+    intptr_t col, row;
+    if (b[7] > ox + want.x0 || b[8] > oy + want.y0 || b[9] < ox + want.x1 || b[10] < oy + want.y1)
+        return 0;                                   /* something over part of it */
+    r.r[0] = (intptr_t)vars;
+    r.r[1] = (intptr_t)out;
+    if (swi(0x31 /* OS_ReadVduVariables */, &r) || !out[0] || out[1] < (S.scr_w >> S.xeig) * 4)
+        return 0;
+    /* the sprite's top left (perhaps off the screen: only the picture,
+       which isn't, is written) */
+    col = (ox + area.x0) >> S.xeig;
+    row = (S.scr_h - (oy + area.y1)) >> S.yeig;
+    if (reelcore_draw_pixels(S.v, (uint8_t *)(intptr_t)out[0] + row * out[1] + col * 4, out[1], S.spr_w, S.spr_h,
+                             S.trgb, pic_flags_of[S.pic_mode] | REELCORE_NO_BORDERS) != 0)
+        return 0;
+#ifdef REEL_TEST
+    direct.at = col >= 0 && row >= 0 && col + S.spr_w <= S.scr_w >> S.xeig && row + S.spr_h <= S.scr_h >> S.yeig
+              ? (uint8_t *)(intptr_t)out[0] + row * out[1] + col * 4 : NULL;
+    direct.pitch = out[1];
+#endif
+    if (!direct.said)
+        lg("drawing straight into screen memory (%d bytes a line)", out[1]);
+    direct.said = 1;
+    direct.stale = 1;
+    S.direct_n++;
+    return 1;
 }
 
 #endif
@@ -2208,6 +2278,10 @@ static void ov_hide_and_draw(void)
 static void draw_rects(int w, int *b, int more, int update)
 {
     _kernel_swi_regs r;
+#ifndef REEL_EGL
+    if (direct.stale && more)
+        sprite_draw_frame();            /* (the picture went straight to the screen: not in the sprite) */
+#endif
     while (more) {
         /* b: window, visible box, scroll, clip box */
         int ox = b[1] - b[5], oy = b[4] - b[6];      /* screen position of work area (0,0) */
@@ -2271,11 +2345,16 @@ static int show_frame_now(void);
    with Vsync, the refresh: show_frame_now). */
 static void show_pending(void)
 {
-    int t0 = now_cs(), s = ov_show_frame(), wait;
+    int s = ov_show_frame(), wait;
+#ifdef REEL_EGL
+    int64_t t0 = av_gettime_relative();
+#endif
     if (s == 2)
         return;
     wait = !s && show_frame_now();
-    S.draw_cs += now_cs() - t0;
+#ifdef REEL_EGL
+    S.draw_ms += (av_gettime_relative() - t0) / 1000.0;
+#endif
     if (wait) {
         S.ov_pending = 1;               /* (ov_show_frame can have cleared it: the overlay gone) */
         return;
@@ -2330,10 +2409,11 @@ static int show_frame_now(void)
     reelcore_poll_decoder(S.v);         /* (the ARMX6's VPU: its next picture started) */
     return 0;
 #else
-    int b[11], x, y, rw, rh;
+    int b[11], x, y, rw, rh, direct_now = 0, more;
+    int64_t t0, conv = 0;
     _kernel_swi_regs r;
     int w = S.fullscreen ? S.full : S.win;
-    box_t pic = S.fullscreen ? (box_t){ 0, -S.vis_h, S.vis_w, 0 } : S.pic;
+    box_t pic = S.fullscreen ? (box_t){ 0, -S.vis_h, S.vis_w, 0 } : S.pic, area = pic;
     if (S.fullscreen && S.vsync && !reelcore_paused(S.v)) {
         /* No tearing: plotted as a refresh starts. Not by waiting for it
            (OS_Byte 19 busy-waits, up to a whole refresh, 8 ms on average
@@ -2354,7 +2434,8 @@ static int show_frame_now(void)
         spw.ready = 0;
     } else {
         spw.ready = 0;
-        sprite_draw_frame();
+        if (!(direct_now = direct_possible()))
+            sprite_draw_frame();
         reelcore_poll_decoder(S.v);     /* (the ARMX6's VPU: its next picture started) */
     }
     if (bars.drawn && bars.shown &&
@@ -2367,9 +2448,23 @@ static int show_frame_now(void)
     b[0] = w;
     b[1] = pic.x0; b[2] = pic.y0; b[3] = pic.x1; b[4] = pic.y1;
     r.r[1] = (intptr_t)b;
+    t0 = av_gettime_relative();
     if (swi(Wimp_UpdateWindow, &r))
         return 0;
-    draw_rects(w, b, r.r[0], 1);
+    more = r.r[0];
+    if (direct_now && !more)
+        direct.stale = 1;               /* (not drawn anywhere: converted when it's next redrawn) */
+    if (direct_now && more) {
+        int64_t t1 = av_gettime_relative();
+        if (direct_draw(b, pic, area)) {
+            r.r[1] = (intptr_t)b;       /* (all of it in that one: the update finished) */
+            more = swi(Wimp_GetRectangle, &r) ? 0 : r.r[0];
+        } else
+            sprite_draw_frame();        /* something over it: plotted as usual */
+        conv = av_gettime_relative() - t1;   /* (counted as converting, by reelcore) */
+    }
+    draw_rects(w, b, more, 1);
+    S.draw_ms += (av_gettime_relative() - t0 - conv) / 1000.0;
     reelcore_poll_decoder(S.v);
     return 0;
 #endif
@@ -3550,7 +3645,8 @@ static info_row_t info_rows[INFO_MAX];
 static int info_n, info_stats_at;       /* rows, and the first of the stats */
 static ReelCoreStats info_prev;
 static int info_prev_cs;
-static unsigned info_prev_nulls, info_prev_draw_n, info_prev_draw_cs, info_prev_slept;
+static unsigned info_prev_nulls, info_prev_draw_n, info_prev_slept;
+static double info_prev_draw_ms;
 static unsigned info_prev_waited, info_prev_replaced;
 
 static info_row_t *info_add(int heading, const char *label, const char *value)
@@ -3711,7 +3807,7 @@ static void info_stats(void)
     }
     if (draws && ov.shown)
         snprintf(r[8].value, sizeof(r[8].value), "%.1f ms a picture (hardware overlay, %s, %d buffers); %u waited, %u replaced",
-                 (S.draw_cs - info_prev_draw_cs) * 10.0 / draws, ov.type == 1 ? "Basic" : "Z-Order", ov.banks,
+                 (S.draw_ms - info_prev_draw_ms) / draws, ov.type == 1 ? "Basic" : "Z-Order", ov.banks,
                  S.ov_waited - info_prev_waited, S.ov_replaced - info_prev_replaced);
     else if (draws) {
         const char *why = ov_off_reason();      /* why not through an overlay */
@@ -3719,7 +3815,7 @@ static void info_stats(void)
             why = !ov_available() ? "no VideoOverlay module" : ov.failed ? "the overlay wasn't possible" :
                   ov.id ? "overlay hidden: something is over the picture" : NULL;
         snprintf(r[8].value, sizeof(r[8].value), "%.1f ms a picture (%s%s%s)",
-                 (S.draw_cs - info_prev_draw_cs) * 10.0 / draws,
+                 (S.draw_ms - info_prev_draw_ms) / draws,
 #ifdef REEL_EGL
                  gp.surf != EGL_NO_SURFACE ? (gp.presented ? "OpenGL ES 2, shown by the GPU" : "OpenGL ES 2") :
                  S.fullscreen ? (!S.vsync ? "EGL screen surface, direct" : "EGL screen surface, vsync")
@@ -3776,7 +3872,7 @@ static void info_stats(void)
     info_prev_cs = t;
     info_prev_nulls = S.st_nulls;
     info_prev_draw_n = S.draw_n;
-    info_prev_draw_cs = S.draw_cs;
+    info_prev_draw_ms = S.draw_ms;
     info_prev_slept = S.slept_cs;
     info_prev_waited = S.ov_waited;
     info_prev_replaced = S.ov_replaced;
@@ -4005,7 +4101,7 @@ static void info_new_file(void)
     info_prev_cs = now_cs();
     info_prev_nulls = S.st_nulls;
     info_prev_draw_n = S.draw_n;
-    info_prev_draw_cs = S.draw_cs;
+    info_prev_draw_ms = S.draw_ms;
     info_prev_slept = S.slept_cs;
     info_prev_waited = S.ov_waited;
     info_prev_replaced = S.ov_replaced;
@@ -4036,7 +4132,8 @@ static struct {
     double max_speed, max_act, max_buf;
     ReelCoreStats prev;
     int prev_cs;
-    unsigned prev_draw_n, prev_draw_cs;
+    unsigned prev_draw_n;
+    double prev_draw_ms;
     const ReelCore *media_of;
     char media[4096];                   /* reelcore_media_info of that video */
 } P;
@@ -4214,7 +4311,7 @@ static void panel_update(int sample)
     draws = S.draw_n - P.prev_draw_n;
     snprintf(val[i], sizeof(val[i]), "decode %.1f ms, draw %.1f ms, %.0f%% busy, sync %+d ms",
              dec ? (st.decode_time - P.prev.decode_time) * 1000 / dec : 0.0,
-             draws ? (S.draw_cs - P.prev_draw_cs) * 10.0 / draws : 0.0,
+             draws ? (S.draw_ms - P.prev_draw_ms) / draws : 0.0,
              dt > 0 ? (st.decode_time - P.prev.decode_time) * 100 / dt : 0.0, (int)((st.position - st.clock) * 1000));
     pp.label[i] = "Timing"; pp.value[i] = val[i]; i++;
 
@@ -4240,7 +4337,7 @@ static void panel_update(int sample)
         P.prev = st;
         P.prev_cs = t;
         P.prev_draw_n = S.draw_n;
-        P.prev_draw_cs = S.draw_cs;
+        P.prev_draw_ms = S.draw_ms;
     }
 }
 
@@ -5546,7 +5643,8 @@ static void tick(void)
         char d[600];
         /* what each picture cost (full screen too, where Media info can't be seen) */
         static ReelCoreStats p;
-        static unsigned p_draw_n, p_draw_cs, p_waited, p_replaced;
+        static unsigned p_draw_n, p_waited, p_replaced, p_direct;
+        static double p_draw_ms;
         ReelCoreStats st;
         unsigned dec, shown, draws, conv;
         reelcore_stats(S.v, &st);
@@ -5562,14 +5660,15 @@ static void tick(void)
         draws = S.draw_n - p_draw_n;
         reelcore_debug(S.v, d, sizeof(d));
         lg("%s; %d nulls, %d pictures in %.2f s, asleep %u%%; ms a picture: decode %.1f (%s), convert %.1f (to %dx%d), "
-           "draw %.1f, deinterlace %.1f; %.0f ms updating; overlay: %u waited for a refresh, %u replaced", d, S.log_nulls,
+           "draw %.1f (%u of %u straight to the screen), deinterlace %.1f; %.0f ms updating; overlay: %u waited for a "
+           "refresh, %u replaced", d, S.log_nulls,
            S.log_frames, (t - S.log_cs) / 100.0,
            (unsigned)((S.slept_cs - S.log_slept) * 100 / (t - S.log_cs)),
            dec ? (st.decode_time - p.decode_time) * 1000 / dec : 0.0, decoder_name(&st, 0),
            conv ? (st.convert_time - p.convert_time) * 1000 / conv : 0.0, st.convert_w, st.convert_h,   /* (a picture drawn:
                                    one replaced before its refresh isn't converted; by those shown it read 9.5 ms at
                                    4K 10-bit, half the 18 each conversion took) */
-           draws ? (S.draw_cs - p_draw_cs) * 10.0 / draws : 0.0,
+           draws ? (S.draw_ms - p_draw_ms) / draws : 0.0, S.direct_n - p_direct, draws,
            st.deinterlaced > p.deinterlaced ? (st.deinterlace_time - p.deinterlace_time) * 1000 / (st.deinterlaced - p.deinterlaced) : 0.0,
            S.log_update_us / 1000.0, S.ov_waited - p_waited, S.ov_replaced - p_replaced);
         if (st.hb_cache_cleans < p.hb_cache_cleans || st.hb_convert_waits < p.hb_convert_waits || st.hb_skipped < p.hb_skipped)
@@ -5590,7 +5689,8 @@ static void tick(void)
         p_replaced = S.ov_replaced;
         p = st;
         p_draw_n = S.draw_n;
-        p_draw_cs = S.draw_cs;
+        p_draw_ms = S.draw_ms;
+        p_direct = S.direct_n;
         S.log_slept = S.slept_cs;
         S.log_cs = t;
         S.log_nulls = S.log_frames = 0;
@@ -5903,6 +6003,14 @@ int reel_main(int argc, char **argv)
     log_open();
     fwd_word_init();
     atexit(machine_restore);
+#ifndef REEL_EGL
+    {
+        const char *e = getenv(APP "$DirectDraw");
+        direct.off = e && !strcmp(e, "0");
+        if (direct.off)
+            lg(APP "$DirectDraw 0: the picture always through the sprite");
+    }
+#endif
     choices_load();
     ftypes_setup();
     read_screen();
@@ -6109,7 +6217,22 @@ int reel_test_render(int *shown_w, int *shown_h, int *presented, int reset)
 const uint8_t *reel_test_sprite(int *w, int *h, int *rows)
 {
     *w = S.spr_w; *h = S.spr_h; *rows = S.spr_rows;
+    if (direct.stale)
+        sprite_draw_frame();            /* (the picture went to the screen: reel_test_picture) */
     return S.area ? sprite_pixels() : NULL;
+}
+
+/* The picture as it's on screen: the sprite, or where it went straight
+   into the screen (pitch: bytes a row) */
+const uint8_t *reel_test_picture(int *w, int *h, int *pitch)
+{
+    int rows;
+    *pitch = S.spr_w * 4;
+    if (direct.stale && direct.at) {
+        *w = S.spr_w; *h = S.spr_h; *pitch = direct.pitch;
+        return direct.at;
+    }
+    return reel_test_sprite(w, h, &rows);
 }
 #endif
 int reel_test_fullscreen(void) { return S.fullscreen; }
