@@ -73,6 +73,16 @@ static int fails, step;
 static double vol_before_keys;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 
+/* Multicore (MWC_SetForwardWord) and the ARMX6's Portable_Speed2, faked:
+   Reel's poll word is MWC's forward word (event 13 clears it), and the
+   'slow' speed is held at 'fast' while a video plays, the user's put back
+   at the end */
+static volatile int *mwc_word;              /* given to MWC_SetForwardWord (0 at the end) */
+static int mwc_given;                       /* ... a word given at all */
+static int pw_polls, pw_sent, pw_cleared;   /* polls with it as the poll word; event 13 given; then cleared */
+static int cpu_slow = 2, cpu_fast = 0;      /* Portable_Speed2's indices */
+static int held_polls, put_back;            /* polls with 'slow' held at 'fast' (a video playing); the user's put back */
+
 #define WIN 0x100
 #define FULL 0x200
 #define INFO 0x300                    /* the media info window */
@@ -1895,6 +1905,12 @@ static void final_checks(void)
     CHECK(clip_ok, "a plot wasn't clipped to the picture");
     printf("  %d updates, %d plots, window %dx%d, %d acks\n", updates, plots, opened_w, opened_h, acks);
 #endif
+    printf("  MWC's forward word: %d polls with it, event 13 %s; the ARMX6's 'slow' held at 'fast' over %d polls, "
+           "put back %d times\n", pw_polls, pw_cleared ? "cleared it" : "not cleared", held_polls, put_back);
+    CHECK(mwc_given && pw_polls > 20 && pw_cleared, "MWC's forward word: given %d, %d polls with it, event 13 cleared it %d",
+          mwc_given, pw_polls, pw_cleared);
+    CHECK(held_polls > 20 && put_back > 0, "'slow' held at 'fast' over %d polls (playing), put back %d times (not playing)",
+          held_polls, put_back);
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     fflush(stdout);
     _exit(fails ? 1 : 0);
@@ -1952,6 +1968,7 @@ static int fake_ssb(int swi, _kernel_swi_regs *in, _kernel_swi_regs *out, _kerne
    __get_ro_socket; Reel never opens https */
 __attribute__((weak)) int __get_ro_socket(int fd) { return fd; }
 
+
 _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *out)
 {
     static _kernel_oserror err = { 1, "fake" };
@@ -1964,6 +1981,23 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
     }
 #endif
     switch (swi) {
+    case 0x1E:                                                            /* OS_Module: the RMA */
+        if (in->r[0] == 6) { out->r[2] = (intptr_t)calloc(1, in->r[3]); return NULL; }
+        if (in->r[0] == 7) { free((void *)(intptr_t)in->r[2]); return NULL; }
+        return &err;
+    case 0x5E718:                                                         /* MWC_SetForwardWord */
+        mwc_word = (volatile int *)(intptr_t)in->r[0];
+        mwc_given |= mwc_word != NULL;
+        return NULL;
+    case 0x62FCE:                                                         /* Portable_Speed2 */
+        if (in->r[0] == 9) { out->r[1] = cpu_slow; out->r[2] = cpu_fast; return NULL; }
+        if (in->r[0] == 8) {
+            if (cpu_slow == cpu_fast && in->r[1] == 2)
+                put_back++;
+            cpu_slow = in->r[1];
+            return NULL;
+        }
+        return &err;
     case 0x39: {                                                          /* OS_SWINumberFromString */
         static const char *const names[] = { "Create", "Destroy", "DisplayBuffer", "MapBuffer", "UnmapBuffer",
                                              "DiscardBuffer", "Vet", "SetScale", "SetWindow", "SetPosition",
@@ -2247,6 +2281,18 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
     case 0x400C7: {                                                       /* Wimp_Poll */
         last_mask = in->r[0];
         last_poll_idle = swi == 0x400E1;
+        if (mwc_word && (in->r[0] & 1 << 22) && in->r[3] == (intptr_t)mwc_word)
+            pw_polls++;
+        if (cpu_slow == cpu_fast)
+            held_polls++;
+        if (pw_sent && !*mwc_word)
+            pw_cleared = 1;
+        if (pw_polls == 50 && !pw_sent && mwc_word) {   /* a thread wants core 0: the poll word set */
+            *mwc_word = 1;
+            pw_sent = 1;
+            out->r[0] = 13;
+            return NULL;
+        }
         out->r[0] = next_event(b);
         return NULL;
     }

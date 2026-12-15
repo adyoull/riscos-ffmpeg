@@ -78,6 +78,7 @@
 #include <EGL/eglext_riscos.h>
 #include "ffegl.h"                      /* ffegl_draw_surface: reelcore's pictures into EGL */
 #include "libavutil/error.h"            /* (AVERROR: ffegl_video_draw) */
+#include "libavutil/time.h"             /* (av_gettime_relative: the log's update time) */
 const char *const __dynamic_da_name = "ReelEGL Heap";
 #else
 const char *const __dynamic_da_name = "Reel Heap";
@@ -250,6 +251,7 @@ static struct {
     int vis_w, vis_h;                   /* the window's visible size */
     int last_time_cs;
     int log_cs, log_nulls, log_frames;  /* for the once-a-second log line */
+    int64_t log_update_us;              /* ... time in reelcore_update */
     unsigned log_slept;
     int info, info_open;                /* the media info window */
     int proginfo;                       /* Info on the icon bar menu: About this program */
@@ -306,6 +308,88 @@ static struct {
 /* ---- small helpers ---------------------------------------------------- */
 
 static _kernel_oserror *swi(int n, _kernel_swi_regs *r) { return _kernel_swi(n, r, r); }
+
+/* ---- Multicore (MWC) and the ARMX6's clock --------------------------------- */
+
+#define MWC_SetForwardWord 0x5E718
+#define Portable_Speed2    0x62FCE
+
+/* MWC runs a SWI a decoder thread makes on core 0, in Reel's own Wimp turn:
+   while Reel waits in Wimp_Poll, the thread waits with it (one waited 4 s
+   on the ARMX6: Multicore's MWCTest24). MWC sets this word (in the RMA)
+   when one of Reel's threads wants core 0 (MWC_SetForwardWord, MWC level
+   7), and it's Wimp_Poll's poll word: Reel's turn comes at once. NULL
+   without MWC. */
+static volatile int *fwd_word;
+
+static void fwd_word_init(void)
+{
+    _kernel_swi_regs r;
+    r.r[0] = 6;                         /* OS_Module 6: claim RMA */
+    r.r[3] = sizeof(int);
+    if (swi(0x1E, &r))
+        return;
+    fwd_word = (volatile int *)r.r[2];
+    *fwd_word = 0;
+    r.r[0] = (intptr_t)fwd_word;
+    if (swi(MWC_SetForwardWord, &r)) {  /* no MWC (or an older one): no poll word */
+        r.r[0] = 7;
+        r.r[2] = (intptr_t)fwd_word;
+        swi(0x1E, &r);
+        fwd_word = NULL;
+    }
+}
+
+static void fwd_word_end(void)
+{
+    _kernel_swi_regs r;
+    if (!fwd_word)
+        return;
+    r.r[0] = 0;
+    swi(MWC_SetForwardWord, &r);        /* (none from here) */
+    r.r[0] = 7;
+    r.r[2] = (intptr_t)fwd_word;
+    swi(0x1E, &r);
+    fwd_word = NULL;
+}
+
+/* The ARMX6 drops the whole chip from 1 GHz to its 'slow' speed (324 MHz)
+   once the desktop has idled about 2 s, and a player polling for nulls
+   with nobody touching the mouse counts as idle (Multicore measured it).
+   While a video plays, 'slow' is held at 'fast' (Portable_Speed2 8, as MWC
+   does for its workers), and the user's 'slow' put back when it stops.
+   Machines without Portable_Speed2, or where they're the same, untouched. */
+static struct { int held, slow; } cpu;
+
+static void cpu_hold_fast(int on);
+
+/* The user's 'slow' speed and MWC's forward word given back: at the end,
+   however Reel ends (atexit, and a crash) */
+static void machine_restore(void)
+{
+    cpu_hold_fast(0);
+    fwd_word_end();
+}
+
+static void cpu_hold_fast(int on)
+{
+    _kernel_swi_regs r;
+    if (on == cpu.held)
+        return;
+    r.r[0] = 9;                         /* the speed indices now: r1 slow, r2 fast */
+    if (swi(Portable_Speed2, &r))
+        return;
+    if (on) {
+        if (r.r[1] == r.r[2])           /* (already: the user's, or MWC holding it) */
+            return;
+        cpu.slow = r.r[1];
+        r.r[1] = r.r[2];
+    } else
+        r.r[1] = cpu.slow;
+    r.r[0] = 8;
+    if (!swi(Portable_Speed2, &r))
+        cpu.held = on;
+}
 
 /* ---- the log ------------------------------------------------------------ */
 
@@ -366,6 +450,7 @@ static void lg_soon(const char *fmt, ...)    /* flushed within a second */
 static void on_crash(int sig)
 {
     reelcore_hw_close_all();
+    machine_restore();
     if (logf)
         fflush(logf);
     signal(sig, SIG_DFL);
@@ -5113,6 +5198,7 @@ static void quit(void)
     ptr_show();
     close_video();
     lg("quit");
+    machine_restore();
     r.r[0] = S.task;
     swi(Wimp_CloseDown, &r);
     exit(0);
@@ -5378,7 +5464,11 @@ static void tick(void)
         }
     }
     volume_osd_tick();
-    r2 = reelcore_update(S.v);
+    {
+        int64_t t0 = av_gettime_relative();
+        r2 = reelcore_update(S.v);
+        S.log_update_us += av_gettime_relative() - t0;
+    }
     S.log_nulls++;
     S.st_nulls++;
     {
@@ -5443,7 +5533,8 @@ static void tick(void)
         draws = S.draw_n - p_draw_n;
         reelcore_debug(S.v, d, sizeof(d));
         lg("%s; %d nulls, %d pictures in %.2f s, asleep %u%%; ms a picture: decode %.1f (%s), convert %.1f (to %dx%d), "
-           "draw %.1f, deinterlace %.1f; overlay: %u waited for a refresh, %u replaced", d, S.log_nulls, S.log_frames, (t - S.log_cs) / 100.0,
+           "draw %.1f, deinterlace %.1f; %.0f ms updating; overlay: %u waited for a refresh, %u replaced", d, S.log_nulls,
+           S.log_frames, (t - S.log_cs) / 100.0,
            (unsigned)((S.slept_cs - S.log_slept) * 100 / (t - S.log_cs)),
            dec ? (st.decode_time - p.decode_time) * 1000 / dec : 0.0, decoder_name(&st, 0),
            conv ? (st.convert_time - p.convert_time) * 1000 / conv : 0.0, st.convert_w, st.convert_h,   /* (a picture drawn:
@@ -5451,7 +5542,7 @@ static void tick(void)
                                    4K 10-bit, half the 18 each conversion took) */
            draws ? (S.draw_cs - p_draw_cs) * 10.0 / draws : 0.0,
            st.deinterlaced > p.deinterlaced ? (st.deinterlace_time - p.deinterlace_time) * 1000 / (st.deinterlaced - p.deinterlaced) : 0.0,
-           S.ov_waited - p_waited, S.ov_replaced - p_replaced);
+           S.log_update_us / 1000.0, S.ov_waited - p_waited, S.ov_replaced - p_replaced);
         if (st.hb_cache_cleans < p.hb_cache_cleans || st.hb_convert_waits < p.hb_convert_waits || st.hb_skipped < p.hb_skipped)
             p.hb_cache_cleans = p.hb_cs_cache = p.hb_convert_waits = p.hb_cs_convert_wait = p.hb_skipped = 0;   /* (a new decoder) */
         if (st.hb_stats)                  /* the HEVC block's: pictures not done when due, conversions that waited */
@@ -5474,6 +5565,7 @@ static void tick(void)
         S.log_slept = S.slept_cs;
         S.log_cs = t;
         S.log_nulls = S.log_frames = 0;
+        S.log_update_us = 0;
     }
     mini_keep_on_top(t);
     if (P.on && t - P.prev_cs >= 100)     /* the stats panel: once a second */
@@ -5780,6 +5872,8 @@ int reel_main(int argc, char **argv)
     }
     catch_crashes();                    /* (with the log or without) */
     log_open();
+    fwd_word_init();
+    atexit(machine_restore);
     choices_load();
     ftypes_setup();
     read_screen();
@@ -5795,8 +5889,10 @@ int reel_main(int argc, char **argv)
         /* (the pointer hidden, paused: nulls a few times a second, to see it move) */
         int watching = !playing && ptr.hidden;
         int sleep_cs = playing ? S.idle_cs : watching ? 10 : 0;
-        r.r[0] = (playing || watching ? 0 : 1) | (1 << 4) | (1 << 5);
+        r.r[0] = (playing || watching ? 0 : 1) | (1 << 4) | (1 << 5) | (fwd_word ? 1 << 22 : 0);
         r.r[1] = (intptr_t)block;
+        r.r[3] = (intptr_t)fwd_word;    /* (bit 22: MWC's forward word, a thread wanting core 0) */
+        cpu_hold_fast(playing);
         S.idle_cs = 0;                  /* until the next null says otherwise */
         if (sleep_cs > 0) {
             /* nothing to do until the next picture is due: let other tasks
@@ -5949,6 +6045,9 @@ int reel_main(int argc, char **argv)
         case 8:  key(block); break;
         case 9:  menu_select(block); break;
         case 17: case 18: message(block); break;
+        case 13:                                           /* MWC: one of our threads wants core 0 (served now) */
+            *fwd_word = 0;
+            break;
         case 19:                                           /* a message came back: nobody answered */
             if (block[4] == MSG_DATAREQUEST && S.paste_ref && block[2] == S.paste_ref) {
                 S.paste_ref = 0;

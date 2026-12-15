@@ -7521,7 +7521,11 @@ void reelcore_poll_decoder(ReelCore *v)
     int r;
     if (!v || !v->ready || !v->vc || !v->vc_vpu || v->vc_failed || v->paused || v->eof_video || v->qn >= vc_room(v))
         return;
-    r = receive_all(v, v->vdec, 1);
+    {
+        int64_t t0 = av_gettime_relative();
+        r = receive_all(v, v->vdec, 1);
+        v->t_decode += av_gettime_relative() - t0;   /* (the VPU's pictures copied out here too) */
+    }
     if (r == AVERROR_EXTERNAL) {
         v->vc_failed = 1;                  /* switched at the next update: see hw_fallback */
         av_log(NULL, AV_LOG_WARNING, "reelcore: the %s failed: decoding on the ARM from here\n", v->vc_name);

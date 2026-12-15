@@ -5,6 +5,16 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel: MWC's forward word and the ARMX6's clock.** Where MWC is
+  loaded Reel gives it a poll word (`MWC_SetForwardWord`, cleared on
+  event 13 and given back as 0 on quit) and polls with it, so MWC can
+  wake Reel without a null event. On a machine with `Portable_Speed2`
+  (the ARMX6) Reel holds the 'slow' clock at 'fast' while playing and
+  puts it back when paused, stopped, quit or crashed; without either
+  SWI nothing changes. The log line adds the time spent updating, and
+  `reelcore_poll_decoder`'s time counts as decoding. reel_test: fakes
+  of both SWIs, checking the word is polled with and cleared, and the
+  clock held while playing and put back.
 - **riscos-reelhwaccel devkit 0.2.37 (hwvideo 0.4.1); the ARMX6's VPU
   frames copied out.** On the ARMX6 the VPU now decodes the next picture
   while Reel converts and draws (it was waited for: Reel's "decode" was
