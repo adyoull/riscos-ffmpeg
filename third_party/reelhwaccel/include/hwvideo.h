@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.2"
+#define HWVIDEO_VERSION "0.4.1"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -154,6 +154,9 @@ void hwvideo_frame_release(hwvideo_frame *f);
 const char *hwvideo_error(const hwvideo *d);
 void hwvideo_get_stats(const hwvideo *d, hwvideo_stats *s);
 void hwvideo_close(hwvideo *d);
+/* every decoder still open closed, and (0.4) what the coda backend keeps
+   between decoders given back (the i.MX6's VPU stopped): for a program
+   done with video for a while; done at exit anyway */
 void hwvideo_close_all(void);
 
 #endif

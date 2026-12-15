@@ -5,6 +5,18 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **riscos-reelhwaccel devkit 0.2.37 (hwvideo 0.4.1); the ARMX6's VPU
+  frames copied out.** On the ARMX6 the VPU now decodes the next picture
+  while Reel converts and draws (it was waited for: Reel's "decode" was
+  29-31 ms a picture at 720p); it's kept running between files and
+  seeks (a second file's first picture in under half a second, not
+  nearly five); with `ReelHWAccel$CODAFirmware` unset, hwvideo finds
+  !VPUFirmware's `Choices:ReelHWAccel.vpu_fw_imx6q` itself (never on a
+  Pi). reelcore asks h264_reelhw for copies (`zero_copy` 0) on the VPU:
+  its picture buffers are uncached, quick to copy a row at a time and
+  slow for swscale's small loads (converting 720p from them took 19.8 ms
+  a picture). vc_test: copies on the VPU, zero copy on the VideoCore
+  (a stand-in hwvideo probe; mutation-checked).
 - **!VPUFirmware: NXP's i.MX6 VPU firmware fetched for the ARMX6.** The
   firmware the ARMX6's hardware H.264 decoder needs (vpu_fw_imx6q) can't be
   shipped: it's NXP's, under NXP's licence. !VPUFirmware (in the Reel

@@ -1004,38 +1004,54 @@ static AVCodecContext *open_decoder(AVStream *st)
     return open_with(st, avcodec_find_decoder(st->codecpar->codec_id));
 }
 
+/* The hardware decoder h264_reelhw will use, for Media info: hwvideo's
+   choice for this stream ("VideoCore", "i.MX6 VPU"), or NULL */
+static const char *reelhw_backend(AVStream *st)
+{
+#ifdef REELCORE_HWVIDEO
+    hwvideo_config hc;
+    hwvideo_caps caps;
+    hwvideo_config_init(&hc);
+    hc.codec = HWVIDEO_H264;
+    hc.width = st->codecpar->width;
+    hc.height = st->codecpar->height;
+    if (hwvideo_probe(&hc, &caps) != HWVIDEO_OK || !caps.name)
+        return NULL;
+    return !strcmp(caps.name, "vcdec") ? "VideoCore" : !strcmp(caps.name, "coda") ? "i.MX6 VPU" : caps.name;
+#else
+    (void)st;
+    return NULL;
+#endif
+}
+
 /* A hardware H.264 decoder (h264_reelhw or h264_vchiq), or NULL if it
-   refuses (NAME: which, as asked for). Its frames are the decoder's own picture buffers (zero copy):
-   enough of them for the pictures reelcore keeps (those decoded ahead,
-   the one shown, one coming in; the decoder keeps 3), else the extra ones
-   are copies. */
+   refuses (NAME: which, as asked for). The VideoCore's frames are its own
+   picture buffers (zero copy): enough of them for the pictures reelcore
+   keeps (those decoded ahead, the one shown, one coming in; the decoder
+   keeps 3), else the extra ones are copies. The i.MX6 VPU's are copied
+   out as they're taken (zero_copy 0): its picture buffers are uncached,
+   read quickly only in bursts (the copy is a memcpy a row), and slowly by
+   swscale's loads: converting 720p from them took 19.8 ms a picture on
+   the ARMX6 (ReelHWAccel measured about 5 ms to copy out and checksum a
+   1080p picture). Copied, its buffers go back at once too. */
 static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *codec, const char *name)
 {
     AVRational fr = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
     int keep = pics_for(fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25) + 2;
     AVDictionary *opts = NULL;
     AVCodecContext *c;
-    const char *which = !strcmp(name, "h264_vchiq") ? "VideoCore" : "hardware decoder";
-    av_dict_set_int(&opts, "out_buffers", 3 + keep > 16 ? 16 : 3 + keep, 0);
+    const char *which = !strcmp(name, "h264_vchiq") ? "VideoCore" : reelhw_backend(st);
+    int vpu = which && !strcmp(which, "i.MX6 VPU");
+    if (vpu)
+        av_dict_set_int(&opts, "zero_copy", 0, 0);
+    else
+        av_dict_set_int(&opts, "out_buffers", 3 + keep > 16 ? 16 : 3 + keep, 0);
     c = open_with_opts(st, codec, &opts);
     av_dict_free(&opts);
     if (!c)
         return NULL;
-#ifdef REELCORE_HWVIDEO
-    if (!strcmp(name, "h264_reelhw")) {
-        /* the one hwvideo chose (as h264_reelhw's open did) */
-        hwvideo_config hc;
-        hwvideo_caps caps;
-        hwvideo_config_init(&hc);
-        hc.codec = HWVIDEO_H264;
-        hc.width = st->codecpar->width;
-        hc.height = st->codecpar->height;
-        which = hwvideo_probe(&hc, &caps) != HWVIDEO_OK || !caps.name ? which
-              : !strcmp(caps.name, "vcdec") ? "VideoCore" : !strcmp(caps.name, "coda") ? "i.MX6 VPU" : caps.name;
-    }
-#endif
-    snprintf(v->vc_name, sizeof(v->vc_name), "%s (%s)", which, name);
-    v->vc_vpu = !strcmp(which, "i.MX6 VPU");
+    snprintf(v->vc_name, sizeof(v->vc_name), "%s (%s)", which ? which : "hardware decoder", name);
+    v->vc_vpu = vpu;
     v->vc = 1;
     v->vc_drop = INT64_MIN;
     av_log(NULL, AV_LOG_INFO, "reelcore: H.264 decoded by the %s\n", v->vc_name);

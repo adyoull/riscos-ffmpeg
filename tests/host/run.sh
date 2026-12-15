@@ -75,9 +75,9 @@ echo "== sound_change_test (the sound's channels and rate changing part way)"
 
 # reelcore with the VideoCore's decoder (h264_vchiq, patch 0021): a stand-in for it here
 # (reelcore built for the HEVC block's frames, output_hw, as on RISC OS with devkit 0.2.8)
-$CC -DREELCORE_HEVCDEC -I$S/include -I$TOP/third_party/reelhwaccel/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore \
+$CC -DREELCORE_HEVCDEC -DREELCORE_HWVIDEO -I$S/include -I$TOP/third_party/reelhwaccel/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore \
   -c "$TOP/reelcore/reelcore.c" -o "$O/reelcore_hb.o"
-$CC -DREELCORE_HEVCDEC -I$S/include -I$TOP/third_party/reelhwaccel/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE \
+$CC -DREELCORE_HEVCDEC -DREELCORE_HWVIDEO -I$S/include -I$TOP/third_party/reelhwaccel/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE \
   -c "$HERE/vc_test.c" -o "$O/vc_test.o"
 arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=avcodec_find_decoder_by_name \
   -Wl,--wrap=avcodec_open2 -Wl,--wrap=avcodec_send_packet -Wl,--wrap=avcodec_receive_frame -Wl,--wrap=avcodec_free_context -Wl,--wrap=avcodec_flush_buffers -Wl,--wrap=av_opt_set_int -Wl,--wrap=sysconf \

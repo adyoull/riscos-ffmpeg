@@ -23,7 +23,8 @@
  *     from where it was, to the end;
  *   - h264_reelhw (patch 0033, any machine's hardware decoder) is asked
  *     for first: taken when it opens (h264_vchiq not asked), h264_vchiq
- *     when it refuses. (Absent from the host's FFmpeg otherwise, as from a
+ *     when it refuses; on the ARMX6's VPU (hwvideo's coda, a stand-in
+ *     probe) its frames are copied out (zero_copy 0), on a Pi not. (Absent from the host's FFmpeg otherwise, as from a
  *     build without hwvideo.)
  * Media info says which decoder it is, and so do the stats (Reel's
  * picture panel and Media info's Decoded row).
@@ -55,6 +56,21 @@ static int spare_frames = -1;                /* hevc_hwdec's spare_frames, as as
 static int fail_in_send;
 /* h264_reelhw's stand-in: 0 absent, 1 present, 2 present but refusing at open */
 static int reelhw_mode, asked_rhw, pending_refuse;
+static int zero_copy = -1;                   /* h264_reelhw's zero_copy, as asked (-1 not) */
+#ifdef REELCORE_HWVIDEO
+/* hwvideo's probe, for the backend h264_reelhw would use: this one */
+#include <hwvideo.h>
+static const char *fake_backend;             /* "vcdec", "coda", or NULL: none */
+void hwvideo_config_init(hwvideo_config *c) { memset(c, 0, sizeof *c); }
+int hwvideo_probe(const hwvideo_config *c, hwvideo_caps *caps)
+{
+    (void)c;
+    memset(caps, 0, sizeof *caps);
+    caps->name = fake_backend;
+    return fake_backend ? HWVIDEO_OK : HWVIDEO_UNSUPPORTED;
+}
+void hwvideo_close_all(void) { }
+#endif
 static int output_hw = -1, vc_is_hevc, hw_live, to_i420_calls, to_half_calls, half_refused;
 static long conv_px, drawn_px;          /* output pixels the block converted; pixels drawn */
 static long cached_px;                  /* ... of them converted elsewhere than the caller's planes (cached memory) */
@@ -344,6 +360,10 @@ int __wrap_avcodec_open2(AVCodecContext *c, const AVCodec *codec, AVDictionary *
         AVDictionaryEntry *e8 = o && *o ? av_dict_get(*o, "output_8bit", NULL, 0) : NULL;
         AVDictionaryEntry *eh = o && *o ? av_dict_get(*o, "output_hw", NULL, 0) : NULL;
         out_buffers = e ? atoi(e->value) : -1;
+        {
+            AVDictionaryEntry *ez = o && *o ? av_dict_get(*o, "zero_copy", NULL, 0) : NULL;
+            zero_copy = ez ? atoi(ez->value) : -1;
+        }
         output_8bit = e8 ? atoi(e8->value) : -1;
         output_hw = eh ? atoi(eh->value) : -1;
         {
@@ -877,6 +897,26 @@ int main(int argc, char **argv)
           !strcmp(decoder_line(a.info), "VideoCore (h264_vchiq)"),
           "h264_reelhw refused: asked %d (h264_vchiq %d), end %d, %u decoded, '%s'", asked_rhw, asked - asked0, a.end,
           a.decoded, decoder_line(a.info));
+#ifdef REELCORE_HWVIDEO
+    /* ... on the ARMX6 (hwvideo's coda): its frames copied out (uncached),
+       so no out_buffers; on a Pi (vcdec): zero copy, as h264_vchiq */
+    reelhw_mode = 1;
+    fake_backend = "coda";
+    play(argv[1], 0, &a);
+    printf("  h264_reelhw on coda: decoder %s, zero_copy %d, out_buffers %d, stats %d\n", decoder_line(a.info), zero_copy,
+           out_buffers, a.decoder);
+    CHECK(!strcmp(decoder_line(a.info), "i.MX6 VPU (h264_reelhw)") && zero_copy == 0 && out_buffers == -1 &&
+          a.decoder == REELCORE_DECODER_IMX6_VPU && a.decoded == ref.decoded,
+          "h264_reelhw on coda: '%s', zero_copy %d, out_buffers %d, stats %d, %u decoded", decoder_line(a.info), zero_copy,
+          out_buffers, a.decoder, a.decoded);
+    fake_backend = "vcdec";
+    play(argv[1], 0, &a);
+    printf("  h264_reelhw on vcdec: decoder %s, zero_copy %d, out_buffers %d\n", decoder_line(a.info), zero_copy, out_buffers);
+    CHECK(!strcmp(decoder_line(a.info), "VideoCore (h264_reelhw)") && zero_copy == -1 && out_buffers == 9 &&
+          a.decoder == REELCORE_DECODER_VIDEOCORE, "h264_reelhw on vcdec: '%s', zero_copy %d, out_buffers %d, stats %d",
+          decoder_line(a.info), zero_copy, out_buffers, a.decoder);
+    fake_backend = NULL;
+#endif
     reelhw_mode = 0;
 
     /* HEVC: the Pi 4's HEVC block (hevc_hwdec), the same way */

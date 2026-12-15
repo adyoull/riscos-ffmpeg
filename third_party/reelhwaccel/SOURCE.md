@@ -14,6 +14,18 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.37, `riscos-reelhwaccel-devkit-0.2.37.tgz` (sha256
+  b25ce9b7772a43eb32b5342b82aeadfad108c2385f2fefdacf35ac7a7e364185, from
+  the devkit's dist/r83, before its GitHub release; includes 0.2.35 and
+  0.2.36): hwvideo 0.4.1. On the ARMX6 (coda) the VPU decodes the next
+  picture while the program works (receive starts it and returns
+  EAGAIN, 0.2.35); the VPU and its frames are kept between decoders, so a
+  second file or a seek starts in under half a second rather than nearly
+  five (0.2.36; `ReelHWAccel$CODAKeep` 0 for the old way), and a close
+  logs where the VPU's time went; with `ReelHWAccel$CODAFirmware` unset,
+  `Choices:ReelHWAccel.vpu_fw_imx6q` (!VPUFirmware's) is used, path
+  variables allowed, and never on a Pi or RISC OS on Linux (0.2.37). Patch
+  0033 (its 0004) and the others unchanged; the Pi unchanged.
 - Devkit 0.2.34, `riscos-reelhwaccel-devkit-0.2.34.tgz` (sha256
   512637ad10e80697c5c55887cb6ab703db0a85ff9e911ea8b3a072b1121db8df, from
   the devkit's dist/r80, before its GitHub release; includes 0.2.32 and
