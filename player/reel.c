@@ -322,6 +322,8 @@ static _kernel_oserror *swi(int n, _kernel_swi_regs *r) { return _kernel_swi(n, 
    without MWC. */
 static volatile int *fwd_word;
 
+static void lg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
 static void fwd_word_init(void)
 {
     _kernel_swi_regs r;
@@ -338,6 +340,8 @@ static void fwd_word_init(void)
         swi(0x1E, &r);
         fwd_word = NULL;
     }
+    lg("MWC: %s", fwd_word ? "forward word given (a thread wanting core 0 ends Wimp_Poll)"
+                           : "not loaded, or older than level 7 (no forward word)");
 }
 
 static void fwd_word_end(void)
@@ -364,7 +368,8 @@ static void fwd_word_end(void)
    'fast', so whoever stops first leaves the other's hold and the last one
    out restores the real setting. While another holds it Reel asks again
    at each poll (cpu.held stays 0), so it takes over if they let go. */
-static struct { int held, slow, absent; } cpu;   /* absent: no Portable_Speed2 (a Pi): never asked again */
+static struct { int held, slow, absent, other; } cpu;   /* absent: no Portable_Speed2 (a Pi): never asked again;
+                                                             other: 'slow' found at 'fast' already (logged once) */
 
 static void cpu_hold_fast(int on);
 
@@ -384,23 +389,35 @@ static void cpu_hold_fast(int on)
     r.r[0] = 9;                         /* the speed indices now: r1 slow, r2 fast */
     if (swi(Portable_Speed2, &r)) {
         cpu.absent = 1;
+        lg("clock: no Portable_Speed2 (left alone)");
         return;
     }
     if (on) {
-        if (r.r[1] == r.r[2])           /* (already: the user's, or MWC holding it) */
+        if (r.r[1] == r.r[2]) {         /* (already: the user's, or MWC holding it) */
+            if (!cpu.other)
+                lg("clock: 'slow' already 'fast' (%d): the user's, or MWC holding it", (int)r.r[2]);
+            cpu.other = 1;
             return;
+        }
         cpu.slow = r.r[1];
         r.r[1] = r.r[2];
     } else {
         if (r.r[1] != r.r[2]) {         /* changed since (the user, or another holder): theirs now */
             cpu.held = 0;
+            lg("clock: 'slow' changed to %d while held: left as it is", (int)r.r[1]);
             return;
         }
         r.r[1] = cpu.slow;
     }
     r.r[0] = 8;
-    if (!swi(Portable_Speed2, &r))
+    if (!swi(Portable_Speed2, &r)) {
         cpu.held = on;
+        cpu.other = 0;
+        if (on)
+            lg("clock: 'slow' (%d) held at 'fast' (%d)", cpu.slow, (int)r.r[1]);
+        else
+            lg("clock: 'slow' put back to %d", (int)r.r[1]);
+    }
 }
 
 /* ---- the log ------------------------------------------------------------ */

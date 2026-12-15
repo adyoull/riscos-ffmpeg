@@ -451,7 +451,8 @@ env 'Reel$Log'="$O/reel_ssb.log" "$TOP/tests/qemu/aligntrap.sh" "$O/reel_ssb_tes
 # the log (Reel$Log): what was opened, the sound stream, the once-a-second lines, quit
 for want in "Reel log" "module SharedSoundBuffer" "open .*long_h264_aac_322_184" "playing: h264" \
             "SharedSoundBuffer stream" "sound starts" "SSB playing" "nulls, .* pictures in" "ms a picture: decode .*convert" "full screen on" \
-            "report: That's a directory" "close: pos" "quit"; do
+            "report: That's a directory" "close: pos" "quit" "MWC: forward word given" "clock: 'slow' (2) held at 'fast' (0)" \
+            "clock: 'slow' put back to 2" "clock: 'slow' already 'fast'" "clock: 'slow' changed to 1 while held"; do
   grep -q "$want" "$O/reel_ssb.log" || { echo "  the log has no \"$want\""; bad=1; }
 done
 echo "  log: $(wc -l < "$O/reel_ssb.log") lines"
