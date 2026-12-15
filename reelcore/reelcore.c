@@ -3991,6 +3991,12 @@ static void vc_drop(ReelCore *v)
     double before = -1;
     int64_t want = INT64_MIN;
     AVRational tb = v->vst->time_base;
+    /* Not on the ARMX6's VPU: with riscos-reelhwaccel's devkit 0.2.37
+       (hwvideo 0.4.1) no picture came out once drop_before was set, though
+       the VPU decoded every one (Reel mwc23 on the ARMX6, 15 Dec 2026).
+       Late pictures are copied out and passed over here instead. */
+    if (v->vc_vpu)
+        return;
     if (v->seek_target >= 0 && !v->bstep)
         before = v->seek_target - 0.001;     /* (queue_picture throws those away) */
     else if (!v->paused && v->cur && !v->need_first && v->seek_target < 0 && !v->slip) {

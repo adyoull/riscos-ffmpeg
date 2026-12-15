@@ -24,7 +24,8 @@
  *   - h264_reelhw (patch 0033, any machine's hardware decoder) is asked
  *     for first: taken when it opens (h264_vchiq not asked), h264_vchiq
  *     when it refuses; on the ARMX6's VPU (hwvideo's coda, a stand-in
- *     probe) its frames are copied out (zero_copy 0), on a Pi not. (Absent from the host's FFmpeg otherwise, as from a
+ *     probe) its frames are copied out (zero_copy 0) and drop_before is
+ *     never set (hwvideo 0.4.1 output nothing after it), on a Pi not. (Absent from the host's FFmpeg otherwise, as from a
  *     build without hwvideo.)
  * Media info says which decoder it is, and so do the stats (Reel's
  * picture panel and Media info's Decoded row).
@@ -902,13 +903,15 @@ int main(int argc, char **argv)
        so no out_buffers; on a Pi (vcdec): zero copy, as h264_vchiq */
     reelhw_mode = 1;
     fake_backend = "coda";
+    slow = 0.06;                             /* (behind: drop_before would be set) */
     play(argv[1], 0, &a);
-    printf("  h264_reelhw on coda: decoder %s, zero_copy %d, out_buffers %d, stats %d\n", decoder_line(a.info), zero_copy,
-           out_buffers, a.decoder);
+    slow = 0;
+    printf("  h264_reelhw on coda, slow: decoder %s, zero_copy %d, out_buffers %d, stats %d, drop_before set %d times\n",
+           decoder_line(a.info), zero_copy, out_buffers, a.decoder, drop_sets);
     CHECK(!strcmp(decoder_line(a.info), "i.MX6 VPU (h264_reelhw)") && zero_copy == 0 && out_buffers == -1 &&
-          a.decoder == REELCORE_DECODER_IMX6_VPU && a.decoded == ref.decoded,
-          "h264_reelhw on coda: '%s', zero_copy %d, out_buffers %d, stats %d, %u decoded", decoder_line(a.info), zero_copy,
-          out_buffers, a.decoder, a.decoded);
+          a.decoder == REELCORE_DECODER_IMX6_VPU && a.end && !drop_sets,
+          "h264_reelhw on coda: '%s', zero_copy %d, out_buffers %d, stats %d, end %d, drop_before set %d times (want 0)",
+          decoder_line(a.info), zero_copy, out_buffers, a.decoder, a.end, drop_sets);
     fake_backend = "vcdec";
     play(argv[1], 0, &a);
     printf("  h264_reelhw on vcdec: decoder %s, zero_copy %d, out_buffers %d\n", decoder_line(a.info), zero_copy, out_buffers);
