@@ -14,6 +14,13 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.40, `riscos-reelhwaccel-devkit-0.2.40.tgz` (sha256
+  c9ad9c9a09e5c41e0dae32cb0ad45f9f959cb73e27f40e0a63e0adb8ebe43bdd, dist/r86):
+  hwvideo 0.5.1. On the ARMX6 the VPU is told of every packet sent during
+  a run (a run short of stream no longer "stops answering" after a
+  second), and a skipped picture is judged by the skip setting its run
+  started with (pictures no longer carry a neighbour's pts when
+  skip_frame is toggled). Patch 0033 unchanged.
 - Devkit 0.2.39, `riscos-reelhwaccel-devkit-0.2.39.tgz` (sha256
   da6cfda8b00b638fdc64ba79dc187c3be1f6f70e395620621fc66dd025d2187b, dist/r85):
   h264_reelhw honours skip_frame on the ARMX6's VPU (NONREF: non-reference

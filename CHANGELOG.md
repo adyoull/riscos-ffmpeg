@@ -5,6 +5,10 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **riscos-reelhwaccel devkit 0.2.40 (hwvideo 0.5.1).** The ARMX6's VPU
+  no longer "stops answering" mid-file when Reel feeds it at full speed
+  (it's told of every packet sent during a run), and pictures no longer
+  come out with a neighbour's pts while Reel turns skipping on and off.
 - **Reel: pictures converted straight into screen memory.** When nothing
   is over the picture (Wimp_UpdateWindow's first rectangle is all of
   it), its bars are on screen already and no subtitle or stats panel is
