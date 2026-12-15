@@ -26,7 +26,8 @@
  *     when it refuses; on the ARMX6's VPU (hwvideo's coda, a stand-in
  *     probe) its frames are copied out (zero_copy 0), on a Pi not; and
  *     reelcore_poll_decoder between pictures (as Reel calls it) queues
- *     the pictures the VPU has finished. (Absent from the host's FFmpeg otherwise, as from a
+ *     the pictures the VPU has finished; behind, the VPU is told to skip
+ *     non-reference pictures (skip_frame NONREF). (Absent from the host's FFmpeg otherwise, as from a
  *     build without hwvideo.)
  * Media info says which decoder it is, and so do the stats (Reel's
  * picture panel and Media info's Decoded row).
@@ -940,6 +941,16 @@ int main(int argc, char **argv)
           a.decoder == REELCORE_DECODER_IMX6_VPU && a.end && a.decoded == ref.decoded && poll_gained > 0,
           "h264_reelhw on coda: '%s', zero_copy %d, out_buffers %d, stats %d, end %d, %u decoded, %d queued by polls",
           decoder_line(a.info), zero_copy, out_buffers, a.decoder, a.end, a.decoded, poll_gained);
+    /* ... and behind (a slow machine): non-reference pictures not decoded
+       (skip_frame NONREF, devkit 0.2.39's coda) while it catches up */
+    slow = 0.06;
+    play(argv[1], 0, &a);
+    slow = 0;
+    printf("  h264_reelhw on coda, slow: %u shown, skip spells %u, most skipped %d, end %d\n", a.shown, a.skip_spells,
+           a.max_skip, a.end);
+    CHECK(a.end && a.skip_spells > 0 && a.max_skip == 1 && a.shown > 0,
+          "h264_reelhw on coda, slow: end %d, %u skip spells, skip level %d (want 1), %u shown", a.end, a.skip_spells,
+          a.max_skip, a.shown);
     fake_backend = "vcdec";
     play(argv[1], 0, &a);
     printf("  h264_reelhw on vcdec: decoder %s, zero_copy %d, out_buffers %d\n", decoder_line(a.info), zero_copy, out_buffers);

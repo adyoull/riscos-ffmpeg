@@ -14,6 +14,11 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.39, `riscos-reelhwaccel-devkit-0.2.39.tgz` (sha256
+  da6cfda8b00b638fdc64ba79dc187c3be1f6f70e395620621fc66dd025d2187b, dist/r85):
+  h264_reelhw honours skip_frame on the ARMX6's VPU (NONREF: non-reference
+  pictures passed over undecoded; NONINTRA and above: all but I pictures);
+  vcdec decodes every picture as before. Patch 0033 is its new 0004.
 - Devkit 0.2.38, `riscos-reelhwaccel-devkit-0.2.38.tgz` (sha256
   ff3e2e2d40cf427bc3caefb3addbff649c34445c6a79616f0d90ea745fbcd49d, dist/r84):
   hwvideo 0.4.2. On the ARMX6, once a picture has been dropped as late

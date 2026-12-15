@@ -86,6 +86,7 @@ static void cur_changed(ReelCore *v);
 #define SSB_BLOCK     2048   /* sample frames per StreamManager block */
 #define READ_BUDGET   64     /* packets read per reelcore_update at most */
 #define DECODE_BUDGET 8      /* video packets decoded per reelcore_update at most */
+#define VPU_CATCH_UP  0.05   /* seconds the ARMX6's VPU is fed back to back, behind (fill) */
 #define VPK_MAX_BYTES (48 << 20)  /* video packets read ahead (for the sound) at most */
 #define LATE_SKIP     0.3    /* this far behind: skip decoding non-reference frames, */
 #define LATE_KEYS     1.5    /* this far: decode only keyframes, */
@@ -4109,7 +4110,7 @@ static void hb_skip(ReelCore *v)
         v->skip_spells++;
     v->skipping = want;
     v->vdec->skip_frame = want ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
-    av_log(NULL, AV_LOG_VERBOSE, "reelcore: the HEVC block %s\n",
+    av_log(NULL, AV_LOG_VERBOSE, "reelcore: the %s %s\n", v->hb ? "HEVC block" : v->vc_name,
            want ? "behind: not given non-reference pictures" : "caught up: given every picture");
 }
 
@@ -4121,7 +4122,9 @@ static void check_late(ReelCore *v, const AVPacket *p)
     int want;
     if (v->vc || v->hb) {
         vc_drop(v);                        /* (the hardware decodes every picture: late ones go unconverted) */
-        if (v->hb)
+        /* (the ARMX6's VPU too: h264_reelhw passes skip_frame to it, devkit
+           0.2.39; the VideoCore can't skip) */
+        if (v->hb || v->vc_vpu)
             hb_skip(v);
         return;
     }
@@ -4270,7 +4273,19 @@ static void fill(ReelCore *v)
     audio_drain(v);
     /* after a seek, decode on to the seek point in one go (as before) */
     int budget = v->need_first ? READ_BUDGET : DECODE_BUDGET;
+    /* The ARMX6's VPU with no picture in hand: catching up goes as fast as
+       packets are sent (FFmpeg's decoder holds one at a time, and the VPU
+       runs only what it has), so it's fed back to back for up to
+       VPU_CATCH_UP rather than DECODE_BUDGET packets an update: at 8, a
+       720p stream 2 s behind stayed 2 s behind for 12 s (riscos-reelhwaccel,
+       15 Dec 2026) */
+    int64_t catch_up = v->vc_vpu && !v->qn && v->vpk_n > DECODE_BUDGET && !v->paused
+                     ? av_gettime_relative() + (int64_t)(VPU_CATCH_UP * 1e6) : 0;
+    if (catch_up)
+        budget = READ_BUDGET;
     for (int n = 0; n < budget && v->qn < pics_wanted(v); n++) {
+        if (catch_up && (v->qn || av_gettime_relative() > catch_up))
+            break;                         /* (a picture, or long enough: the desktop's turn) */
         if (!v->vpk_n && !v->eof_demux && v->need_first) {
             /* more packets on the way to the seek point */
             int kind, ret = next_packet(v, v->pkt, &kind);

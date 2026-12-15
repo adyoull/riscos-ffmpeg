@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.4.2"
+#define HWVIDEO_VERSION "0.5"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -123,6 +123,17 @@ int hwvideo_send_eos(hwvideo *d);
 int hwvideo_receive(hwvideo *d, hwvideo_frame **f);   /* a frame held until hwvideo_frame_release */
 int hwvideo_flush(hwvideo *d);
 int hwvideo_drop_before(hwvideo *d, int64_t pts);      /* HWVIDEO_FEAT_DROP_BEFORE */
+/* (0.5) pictures passed over undecoded, from the next one the decoder
+   starts (HWVIDEO_FEAT_SKIP_NONREF: coda): none, non-reference pictures
+   (nothing else refers to them, so the rest stay right), or every picture
+   but I pictures (each shown is right, but once skipping stops, pictures
+   before the next keyframe refer to ones never decoded: for scanning
+   ahead, or with a flush after). Counted in hwvideo_stats.skipped.
+   HWVIDEO_UNSUPPORTED from a backend without it (only NONE accepted) */
+#define HWVIDEO_SKIP_NONE   0
+#define HWVIDEO_SKIP_NONREF 1
+#define HWVIDEO_SKIP_NONKEY 2
+int hwvideo_skip(hwvideo *d, int mode);
 
 /* picture decoders: the backend's own handle, for FFmpeg's accelerator */
 struct hevcdec;

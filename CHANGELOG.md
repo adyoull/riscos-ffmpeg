@@ -24,7 +24,13 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   picture and after drawing it. vc_test: copies on the VPU, zero copy on
   the VideoCore (a stand-in hwvideo probe), and a VPU stand-in that hands
   a picture out only on a later call, polled between pictures
-  (mutation-checked).
+  (mutation-checked). Devkit 0.2.39: h264_reelhw passes skip_frame to the VPU, and
+  reelcore sets NONREF while behind (as for the HEVC block), so late
+  non-reference pictures aren't decoded at all; with no picture in hand
+  the VPU is fed packets back to back for up to 50 ms an update (it
+  catches up only as fast as packets come: at 8 an update a 720p stream
+  stayed 2 s behind for 12 s). vc_test: skipping on the VPU stand-in when
+  behind (mutation-checked).
 - **!VPUFirmware: NXP's i.MX6 VPU firmware fetched for the ARMX6.** The
   firmware the ARMX6's hardware H.264 decoder needs (vpu_fw_imx6q) can't be
   shipped: it's NXP's, under NXP's licence. !VPUFirmware (in the Reel
