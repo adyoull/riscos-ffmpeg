@@ -162,6 +162,10 @@ static const Conversion conversions[] = {
 
 /* MD5s of the first CONV_PICS pictures of each conversion; the threads
    the last conversion and deinterlacing had, the most of each seen */
+/* REELCORE_ONE_CORE (Reel converting straight into screen memory): the
+   same pixels, on the calling core (sws_scale, not in bands) */
+static int one_core_draws, one_core_diff;
+
 static void convert_all(const char *dir, char md5[N_CONV][CONV_PICS][33], int *conv_threads, int *deint_threads)
 {
     *conv_threads = *deint_threads = 0;
@@ -195,8 +199,17 @@ static void convert_all(const char *dir, char md5[N_CONV][CONV_PICS][33], int *c
                 uint8_t *planes[3] = { pic, pic + k->w * k->h, pic + k->w * k->h * 5 / 4 };
                 int pitch[3] = { k->w, k->w / 2, k->w / 2 };
                 reelcore_draw_yuv420(v, planes, pitch, k->w, k->h, NULL);
-            } else
+            } else {
+                uint8_t *one = malloc(size);
                 reelcore_draw_pixels(v, pic, k->w * 4, k->w, k->h, 0, REELCORE_STRETCH);
+                if (one) {
+                    memset(one, 0, size);
+                    reelcore_draw_pixels(v, one, k->w * 4, k->w, k->h, 0, REELCORE_STRETCH | REELCORE_ONE_CORE);
+                    one_core_draws++;
+                    one_core_diff += memcmp(one, pic, size) != 0;
+                    free(one);
+                }
+            }
             {
                 uint8_t sum[16];
                 av_md5_sum(sum, pic, (int)size);
@@ -339,6 +352,7 @@ int main(int argc, char **argv)
         cpus = 4;
         reelcore_use_cores();
         scale_calls = scale_frame_calls = 0;
+        one_core_draws = one_core_diff = 0;
         convert_all(argv[4], conv4, &ct4, &dt4);
         sc4 = scale_calls;
         sf4 = scale_frame_calls;
@@ -346,7 +360,11 @@ int main(int argc, char **argv)
                "with 4: %d (%d, %d), yadif %d\n", ct1, ct1 == 1 ? "" : "s", sc1, sf1, dt1, ct4, sc4, sf4, dt4);
         CHECK(ct1 == 1 && dt1 == 1 && sf1 == 0 && sc1 > 0, "with one core the conversions weren't as before");
         CHECK(ct4 == 4 && dt4 == 4, "with 4 cores swscale had %d threads and yadif %d, not 4", ct4, dt4);
-        CHECK(sc4 == 0 && sf4 > 0, "with 4 cores swscale was asked %d times one-threaded (sws_scale), %d threaded", sc4, sf4);
+        printf("  with 4 cores, REELCORE_ONE_CORE: %d drawings, %d different, %d sws_scale\n", one_core_draws, one_core_diff, sc4);
+        CHECK(sc4 == one_core_draws && one_core_draws > 0 && sf4 > 0,
+              "with 4 cores swscale was asked %d times one-threaded (sws_scale; want %d, the REELCORE_ONE_CORE drawings), %d threaded",
+              sc4, one_core_draws, sf4);
+        CHECK(!one_core_diff, "REELCORE_ONE_CORE: %d of %d drawings not the same", one_core_diff, one_core_draws);
     }
     for (int c = 0; c < N_CONV; c++) {
         const Conversion *k = &conversions[c];

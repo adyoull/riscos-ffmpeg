@@ -797,7 +797,9 @@ static struct { int key[5], drawn, shown; } bars;
    slow), the picture is converted into the screen itself, not into the
    sprite and then plotted (a 720p plot took most of the ARMX6's 30-45 ms
    "draw"). The sprite isn't touched then (stale): a redraw converts the
-   picture into it first. Reel$DirectDraw 0 switches it off. */
+   picture into it first. Converted on this core alone: from MWC's worker
+   cores, writing screen memory took 39 ms a 720p picture on the ARMX6,
+   not 11. Reel$DirectDraw 0 switches it off. */
 static struct {
     int off;                            /* Reel$DirectDraw 0 */
     int stale;                          /* the sprite doesn't hold the picture on screen */
@@ -936,7 +938,7 @@ static int direct_draw(const int *b, box_t want, box_t area)
     col = (ox + area.x0) >> S.xeig;
     row = (S.scr_h - (oy + area.y1)) >> S.yeig;
     if (reelcore_draw_pixels(S.v, (uint8_t *)(intptr_t)out[0] + row * out[1] + col * 4, out[1], S.spr_w, S.spr_h,
-                             S.trgb, pic_flags_of[S.pic_mode] | REELCORE_NO_BORDERS) != 0)
+                             S.trgb, pic_flags_of[S.pic_mode] | REELCORE_NO_BORDERS | REELCORE_ONE_CORE) != 0)
         return 0;
 #ifdef REEL_TEST
     direct.at = col >= 0 && row >= 0 && col + S.spr_w <= S.scr_w >> S.xeig && row + S.spr_h <= S.scr_h >> S.yeig

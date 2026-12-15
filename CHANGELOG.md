@@ -32,6 +32,13 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   afresh and plotted over it) must not change the screen; the picture
   checks read the screen when that's where it went; the first
   reel_ssb_test run keeps it off.
+  The conversion into the screen runs on core 0 alone
+  (`REELCORE_ONE_CORE`, new): from MWC's worker cores, writing screen
+  memory took 39 ms a 720p picture on the ARMX6, against 11 ms from
+  core 0. ARMX6, 720p, without MWC: 30 pictures a second with a third
+  of the time asleep (through the sprite: 18-22, the plot 21 ms a
+  picture). cores_test: REELCORE_ONE_CORE gives the same pixels through
+  sws_scale with 4 cores.
 - **Reel: MWC's forward word and the ARMX6's clock.** Where MWC is
   loaded Reel gives it a poll word (`MWC_SetForwardWord`, cleared on
   event 13 and given back as 0 on quit) and polls with it, so MWC can

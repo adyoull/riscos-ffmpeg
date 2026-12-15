@@ -62,6 +62,8 @@ typedef struct ReelCore ReelCore;
 #define REELCORE_NO_BORDERS 2   /* keep the shape but leave the bars alone */
 #define REELCORE_FILL       4   /* keep the shape and cover the rectangle (the rest is cropped) */
 #define REELCORE_ORIGINAL   8   /* one display pixel a pixel, centred (cropped or with bars) */
+#define REELCORE_ONE_CORE  16   /* reelcore_draw_pixels: convert on the calling core only, not in bands on
+                                   MWC's workers (writing screen memory from them was 4x slower on the ARMX6) */
 
 /* Opens a file or URL. NULL on failure (the reason is logged through
    av_log; reelcore_last_error() gives it too). */

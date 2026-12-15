@@ -364,6 +364,8 @@ struct ReelCore {
     struct SwsContext *sws;
     int sws_key[8];                     /* what sws was made for (sws_get) */
     int cs_key[8];
+    struct SwsContext *sws1;            /* the same on one core (REELCORE_ONE_CORE) */
+    int sws1_key[8], cs1_key[8];
     struct SwsContext *sws_yuv;         /* reelcore_draw_yuv420: other formats to 4:2:0 */
     int sws_yuv_key[8];
     uint8_t *half[REELCORE_HALVINGS];  /* big reductions: the picture halved, once per level */
@@ -1955,7 +1957,7 @@ static ReelCore *core_alloc(int flags)
     v->vol = 1;
     v->speed = 1;
     v->deint = REELCORE_DEINT_AUTO;
-    v->cs_key[0] = -1;
+    v->cs_key[0] = v->cs1_key[0] = -1;
     return v;
 }
 
@@ -2286,6 +2288,7 @@ void reelcore_close(ReelCore *v)
     swr_free(&v->swr);
     tempo_close(v);
     sws_freeContext(v->sws);
+    sws_freeContext(v->sws1);
     sws_freeContext(v->sws_yuv);
     pan_forget(v);
     hist_clear(v);
@@ -5042,19 +5045,19 @@ static int halve(ReelCore *v, const AVPixFmtDescriptor *d, const uint8_t *src[4]
    sws_scale uses one); else it's as sws_getCachedContext and sws_scale
    made it. KEY keeps what *C was made for. */
 static struct SwsContext *sws_get(struct SwsContext *c, int key[8], int sw, int sh, enum AVPixelFormat sf, int dw,
-                                  int dh, enum AVPixelFormat df, int flags)
+                                  int dh, enum AVPixelFormat df, int flags, int ncores)
 {
-    const int want[8] = { sw, sh, sf, dw, dh, df, flags, cores };
+    const int want[8] = { sw, sh, sf, dw, dh, df, flags, ncores };
     if (c && !memcmp(key, want, sizeof(want)))
         return c;
     sws_freeContext(c);
-    if (cores <= 1)
+    if (ncores <= 1)
         c = sws_getContext(sw, sh, sf, dw, dh, df, flags, NULL, NULL, NULL);
     else if ((c = sws_alloc_context()) != NULL &&
              (av_opt_set_int(c, "srcw", sw, 0) < 0 || av_opt_set_int(c, "srch", sh, 0) < 0 ||
               av_opt_set_int(c, "src_format", sf, 0) < 0 || av_opt_set_int(c, "dstw", dw, 0) < 0 ||
               av_opt_set_int(c, "dsth", dh, 0) < 0 || av_opt_set_int(c, "dst_format", df, 0) < 0 ||
-              av_opt_set_int(c, "sws_flags", flags, 0) < 0 || av_opt_set_int(c, "threads", cores, 0) < 0 ||
+              av_opt_set_int(c, "sws_flags", flags, 0) < 0 || av_opt_set_int(c, "threads", ncores, 0) < 0 ||
               (own_threads(1), sws_init_context(c, NULL, NULL)) < 0)) {
         own_threads(0);
         sws_freeContext(c);
@@ -5077,12 +5080,12 @@ static void buffer_kept(void *opaque, uint8_t *data)
 /* SRC (sw x sh, sf) into DST (dw x dh, df) with C (sws_get): >= 0, or < 0 */
 static int sws_run(struct SwsContext *c, const uint8_t *const src[4], const int sp[4], int sw, int sh,
                    enum AVPixelFormat sf, uint8_t *const dst[4], const int dp[4], int dw, int dh,
-                   enum AVPixelFormat df)
+                   enum AVPixelFormat df, int ncores)
 {
     static uint8_t none;
     AVFrame in = { 0 }, out = { 0 };
     int ret;
-    if (cores <= 1)
+    if (ncores <= 1)
         return sws_scale(c, src, sp, 0, sh, dst, dp);
     /* the frames wrap the caller's memory: a buffer each that frees
        nothing, so swscale uses it as it is rather than copy or allocate */
@@ -5114,10 +5117,13 @@ static int sws_run(struct SwsContext *c, const uint8_t *const src[4], const int 
 }
 
 /* Converts the part cw x ch at cx, cy of the current frame into w x h
-   pixels at dst (fmt), with the frame's colour space and range. */
+   pixels at dst (fmt), with the frame's colour space and range; one: on
+   the calling core only (its own context, so the two don't swap). */
 static int convert(ReelCore *v, uint8_t *dst, int pitch, int w, int h, enum AVPixelFormat fmt,
-                   int cx, int cy, int cw, int ch)
+                   int cx, int cy, int cw, int ch, int one)
 {
+    struct SwsContext **sc = one ? &v->sws1 : &v->sws;
+    int *sk = one ? v->sws1_key : v->sws_key, *ck = one ? v->cs1_key : v->cs_key, n = one ? 1 : cores;
     AVFrame *f = cur_frame(v);
     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(f->format);
     const uint8_t *src[4] = { f->data[0], f->data[1], f->data[2], f->data[3] };
@@ -5158,23 +5164,22 @@ static int convert(ReelCore *v, uint8_t *dst, int pitch, int w, int h, enum AVPi
     key[0] = cs; key[1] = full; key[2] = cw; key[3] = ch; key[4] = f->format;
     key[5] = w; key[6] = h; key[7] = fmt;
     {
-        struct SwsContext *was = v->sws;
-        v->sws = sws_get(v->sws, v->sws_key, cw, ch, f->format, w, h, fmt,
-                         (w == cw && h == ch) ? SWS_POINT : SWS_FAST_BILINEAR);
-        if (!v->sws)
+        struct SwsContext *was = *sc;
+        *sc = sws_get(*sc, sk, cw, ch, f->format, w, h, fmt, (w == cw && h == ch) ? SWS_POINT : SWS_FAST_BILINEAR, n);
+        if (!*sc)
             return AVERROR(ENOMEM);
-        if (v->sws != was)
-            memset(v->cs_key, 0, sizeof(v->cs_key));   /* (a new context: its colours set again) */
+        if (*sc != was)
+            memset(ck, 0, sizeof(key));       /* (a new context: its colours set again) */
     }
-    if (memcmp(key, v->cs_key, sizeof(key))) {
+    if (memcmp(key, ck, sizeof(key))) {
         int *inv, *tab, sr, dr, b, c, s;
-        if (sws_getColorspaceDetails(v->sws, &inv, &sr, &tab, &dr, &b, &c, &s) >= 0)
-            sws_setColorspaceDetails(v->sws, sws_getCoefficients(cs), full, tab, dr, b, c, s);
-        memcpy(v->cs_key, key, sizeof(key));
+        if (sws_getColorspaceDetails(*sc, &inv, &sr, &tab, &dr, &b, &c, &s) >= 0)
+            sws_setColorspaceDetails(*sc, sws_getCoefficients(cs), full, tab, dr, b, c, s);
+        memcpy(ck, key, sizeof(key));
     }
     /* (swscale's arm NEON converters used to return 0 lines; only < 0 is an error) */
     {
-        int ret = sws_run(v->sws, src, sp, cw, ch, f->format, d, ds, w, h, fmt);
+        int ret = sws_run(*sc, src, sp, cw, ch, f->format, d, ds, w, h, fmt, n);
         v->t_convert += av_gettime_relative() - t0;
         v->conv_w = w;
         v->conv_h = h;
@@ -6998,7 +7003,7 @@ int reelcore_draw_pixels(ReelCore *v, void *pixels, int pitch, int w, int h, int
     /* RGBA/BGRA: the fourth byte isn't shown, and these get swscale's NEON */
     {
         int ret = convert(v, p + y * pitch + x * 4, pitch, rw, rh,
-                          bgr ? AV_PIX_FMT_BGRA : AV_PIX_FMT_RGBA, cx, cy, cw, ch);
+                          bgr ? AV_PIX_FMT_BGRA : AV_PIX_FMT_RGBA, cx, cy, cw, ch, !!(flags & REELCORE_ONE_CORE));
         if (ret == 0) {
             Place pl[2];
             int n = layers_place(v, pl, rw, rh, 1);
@@ -7478,9 +7483,9 @@ int reelcore_draw_yuv420(ReelCore *v, uint8_t *const planes[3], const int pitch[
                                 f->format == AV_PIX_FMT_YUVJ444P ? AV_PIX_FMT_YUV444P :
                                 f->format == AV_PIX_FMT_YUVJ440P ? AV_PIX_FMT_YUV440P :
                                 f->format == AV_PIX_FMT_YUVJ411P ? AV_PIX_FMT_YUV411P : f->format;
-        v->sws_yuv = sws_get(v->sws_yuv, v->sws_yuv_key, f->width, f->height, sf, w, h, AV_PIX_FMT_YUV420P, how);
+        v->sws_yuv = sws_get(v->sws_yuv, v->sws_yuv_key, f->width, f->height, sf, w, h, AV_PIX_FMT_YUV420P, how, cores);
         if (!v->sws_yuv ||
-            sws_run(v->sws_yuv, src, f->linesize, f->width, f->height, sf, d, dp, w, h, AV_PIX_FMT_YUV420P) < 0)
+            sws_run(v->sws_yuv, src, f->linesize, f->width, f->height, sf, d, dp, w, h, AV_PIX_FMT_YUV420P, cores) < 0)
             return AVERROR_EXTERNAL;
         for (int i = 0; i < nl; i++)              /* (reads the rows back: slower, but rare) */
             for (int p = 0; p < 3; p++)
