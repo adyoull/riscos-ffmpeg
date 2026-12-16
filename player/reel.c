@@ -6156,10 +6156,14 @@ int reel_main(int argc, char **argv)
             /* nothing to do until the next picture is due: let other tasks
                have the time (a null comes back at that time, or later if
                the desktop is busy; events still come at once) */
-            r.r[2] = now_cs() + sleep_cs;
-            S.slept_cs += sleep_cs;
+            int t0 = now_cs(), t;
+            r.r[2] = t0 + sleep_cs;
             if (swi(Wimp_PollIdle, &r))
                 continue;
+            /* (asleep until whatever came: the time asked for at most, as
+               a poll word or an event can end it early) */
+            t = now_cs() - t0;
+            S.slept_cs += t < 0 ? 0 : t > sleep_cs ? sleep_cs : t;
         } else if (swi(Wimp_Poll, &r))
             continue;
         lg_flush_due();                 /* (paused or ended too) */
