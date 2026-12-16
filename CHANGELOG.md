@@ -5,6 +5,26 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel on the ARMX6: pictures drawn by the IPU** (riscos-reelhwaccel
+  devkit 0.2.43, hwvideo 0.7). Where Reel draws straight into the screen
+  (nothing over the picture), the i.MX6's IPU2 now converts the VPU's
+  picture to 32bpp and scales it there, in hardware, while Reel goes back
+  to the desktop; the CPU's conversion (swscale) is left for what the IPU
+  can't take (a cropped picture, a TRGB screen, subtitles or the stats
+  panel over it, a deinterlaced picture). Full screen with Vsync starts it
+  as the refresh begins. The next picture waits for it; when it's done,
+  Reel checks that nothing was opened over the picture meanwhile and has
+  that part of the screen redrawn if it was. `Reel$IPU 0` switches it off.
+  reelcore: `REELCORE_HW_RGB` (the VPU's pictures kept as its own buffers,
+  for the IPU), `reelcore_draw_hw_start`/`_poll`/`_busy`/`_ready`/`_stop`,
+  and the IPU's counts in the stats; the log line says how many pictures
+  the IPU drew and how long each took. vc_test: a stand-in IPU, checking
+  the picture's placing (a multiple of 8 wide, even height, strips black),
+  one at a time, refusals, a failure, and the stop at the close. Also:
+  devkit 0.2.42's hwvideo 0.6.1 (a v4l2 backend under RISC OS on Linux).
+  reel.c's time calls were undeclared in Reel (not ReelEGL) builds since
+  720ce59 (the log's draw times could wrap); the host suite now refuses
+  implicit declarations in reel.c.
 - **riscos-reelhwaccel devkit 0.2.41 (hwvideo 0.5.2).** On the ARMX6 the
   VPU no longer deadlocks when a run decodes nothing while its queue is
   full (ReelEGL gave "No picture from coda in 5 s" and fell back to the

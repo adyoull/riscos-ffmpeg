@@ -254,6 +254,11 @@ struct ReelCore {
                                           ARMX6's VPU) or h264_vchiq (the VideoCore) */
     char vc_name[48];                  /* ... which, for Media info and the log */
     int vc_vpu;                        /* ... the i.MX6's VPU (not the VideoCore) */
+    int vc_rgb;                        /* ... its pictures convertible by the IPU (REELCORE_HW_RGB, zero copy) */
+    AVFrame *rgb_frame;                /* the picture the IPU is converting (reelcore_draw_hw_start), held */
+    int64_t rgb_t0, t_rgb;             /* when it started; total time from start to done (us) */
+    unsigned rgb_n, rgb_errors, rgb_refused;
+    char rgb_said[96];                 /* the last reason logged for the IPU refusing */
     int vc_failed;                     /* ... which failed part way: the ARM's decoder from here on */
     /* the chosen streams themselves: the reader thread's av_read_frame can
        add streams (MPEG-TS, HLS), reallocating fmt->streams, while this
@@ -1009,7 +1014,7 @@ static AVCodecContext *open_decoder(AVStream *st)
 
 /* The hardware decoder h264_reelhw will use, for Media info: hwvideo's
    choice for this stream ("VideoCore", "i.MX6 VPU"), or NULL */
-static const char *reelhw_backend(AVStream *st)
+static const char *reelhw_backend(AVStream *st, unsigned *features)
 {
 #ifdef REELCORE_HWVIDEO
     hwvideo_config hc;
@@ -1018,11 +1023,14 @@ static const char *reelhw_backend(AVStream *st)
     hc.codec = HWVIDEO_H264;
     hc.width = st->codecpar->width;
     hc.height = st->codecpar->height;
+    *features = 0;
     if (hwvideo_probe(&hc, &caps) != HWVIDEO_OK || !caps.name)
         return NULL;
+    *features = caps.features;
     return !strcmp(caps.name, "vcdec") ? "VideoCore" : !strcmp(caps.name, "coda") ? "i.MX6 VPU" : caps.name;
 #else
     (void)st;
+    *features = 0;
     return NULL;
 #endif
 }
@@ -1036,25 +1044,35 @@ static const char *reelhw_backend(AVStream *st)
    read quickly only in bursts (the copy is a memcpy a row), and slowly by
    swscale's loads: converting 720p from them took 19.8 ms a picture on
    the ARMX6 (ReelHWAccel measured about 5 ms to copy out and checksum a
-   1080p picture). Copied, its buffers go back at once too. */
+   1080p picture). Copied, its buffers go back at once too. Unless the
+   program will have the IPU convert them (REELCORE_HW_RGB, and hwvideo can:
+   the ARMX6's IPU2 reads the VPU's buffers where they are): then zero copy,
+   with enough buffers for the pictures kept, as the VideoCore. */
 static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *codec, const char *name)
 {
     AVRational fr = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
     int keep = pics_for(fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25) + 2;
     AVDictionary *opts = NULL;
     AVCodecContext *c;
-    const char *which = !strcmp(name, "h264_vchiq") ? "VideoCore" : reelhw_backend(st);
+    unsigned features = 0;
+    const char *which = !strcmp(name, "h264_vchiq") ? "VideoCore" : reelhw_backend(st, &features);
     int vpu = which && !strcmp(which, "i.MX6 VPU");
-    if (vpu)
+#ifdef REELCORE_HWVIDEO
+    int rgb = vpu && (v->flags & REELCORE_HW_RGB) && (features & HWVIDEO_FEAT_RGB);
+#else
+    int rgb = 0;
+#endif
+    if (vpu && !rgb)
         av_dict_set_int(&opts, "zero_copy", 0, 0);
     else
-        av_dict_set_int(&opts, "out_buffers", 3 + keep > 16 ? 16 : 3 + keep, 0);
+        av_dict_set_int(&opts, "out_buffers", 3 + keep + rgb > 16 ? 16 : 3 + keep + rgb, 0);   /* (+1: the IPU's) */
     c = open_with_opts(st, codec, &opts);
     av_dict_free(&opts);
     if (!c)
         return NULL;
     snprintf(v->vc_name, sizeof(v->vc_name), "%s (%s)", which ? which : "hardware decoder", name);
     v->vc_vpu = vpu;
+    v->vc_rgb = rgb;
     v->vc = 1;
     v->vc_drop = INT64_MIN;
     av_log(NULL, AV_LOG_INFO, "reelcore: H.264 decoded by the %s\n", v->vc_name);
@@ -1076,6 +1094,7 @@ static AVCodecContext *open_video_decoder(ReelCore *v, AVStream *st)
     const AVCodec *vc;
     v->vc = 0;
     v->vc_vpu = 0;
+    v->vc_rgb = 0;
     v->hb = 0;
     if (st->codecpar->codec_id == AV_CODEC_ID_HEVC && !(v->flags & REELCORE_NO_HEVC_BLOCK) && !v->hb_failed &&
         (vc = avcodec_find_decoder_by_name("hevc_hwdec")) != NULL) {
@@ -2275,6 +2294,7 @@ void reelcore_close(ReelCore *v)
     av_frame_free(&v->frame);
     deint_close(v);
     av_packet_free(&v->pkt);
+    reelcore_draw_hw_stop(v);
     avcodec_free_context(&v->vdec);
     avcodec_free_context(&v->adec);
     avformat_close_input(&v->fmt);
@@ -2445,6 +2465,10 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->decode_time = v->t_decode / 1e6;
     st->audio_time = v->t_audio / 1e6;
     st->convert_time = v->t_convert / 1e6;
+    st->hw_rgb = v->rgb_n;
+    st->hw_rgb_time = v->t_rgb / 1e6;
+    st->hw_rgb_errors = v->rgb_errors;
+    st->hw_rgb_refused = v->rgb_refused;
     st->convert_w = v->conv_w;
     st->convert_h = v->conv_h;
     st->halvings = v->halvings;
@@ -4410,6 +4434,7 @@ static void hw_fallback(ReelCore *v)
         v->vc = v->hb = 0;
         return;
     }
+    reelcore_draw_hw_stop(v);
     avcodec_free_context(&v->vdec);
     v->vdec = c;
     v->vmore = 0;
@@ -7019,6 +7044,132 @@ int reelcore_layers_shown(const ReelCore *v)
     return v && (v->pan_rows > 0 || (v->sub_layer.rgba && v->sub_shown));
 }
 
+/* ---- the picture converted and scaled in hardware (the ARMX6's IPU2) ---- */
+
+static int rgb_refuse(ReelCore *v, const char *why)
+{
+    v->rgb_refused++;
+    if (strcmp(why, v->rgb_said)) {            /* (each new reason once) */
+        snprintf(v->rgb_said, sizeof(v->rgb_said), "%s", why);
+        av_log(NULL, AV_LOG_INFO, "reelcore: not by the IPU: %s\n", why);
+    }
+    return AVERROR(ENOSYS);
+}
+
+int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, int bgr, int flags)
+{
+#ifdef REELCORE_HWVIDEO
+    AVFrame *f = cur_frame(v);
+    hwvideo_frame *hf;
+    uint8_t *p = pixels;
+    int x, y, rw, rh, cx, cy, cw, ch, x8, w8, h2, r;
+    unsigned how = 0;
+    if (!f)
+        return AVERROR(EAGAIN);
+    if (v->rgb_frame)
+        return AVERROR(EBUSY);
+    if (!v->vc_rgb)
+        return AVERROR(ENOSYS);                /* (not the VPU, or not asked for: nothing to say) */
+    if (bgr)
+        return rgb_refuse(v, "the screen's colours are TRGB (the IPU writes TBGR)");
+    if (reelcore_layers_shown(v))
+        return rgb_refuse(v, "something drawn over the picture");
+    if (!(hf = hwvideo_frame_find(f->data[0])))
+        return rgb_refuse(v, "not the VPU's own picture (copied or deinterlaced)");
+    place_picture(v, f->width, f->height, w, h, flags, &x, &y, &rw, &rh, &cx, &cy, &cw, &ch);
+    if (cx || cy || cw != f->width || ch != f->height)
+        return rgb_refuse(v, "the picture cropped (the IPU takes all of it)");
+    /* the IPU writes w x h with w a multiple of 8 and h even, from an
+       address in 8s: the picture a few pixels narrower (shorter), centred,
+       the strips beside it black */
+    x8 = (x + 1) & ~1;
+    w8 = (rw - (x8 - x)) & ~7;
+    h2 = rh & ~1;
+    if (pitch & 7 || ((uintptr_t)p & 7))
+        return rgb_refuse(v, "the destination not in 8-byte steps");
+    x8 += ((rw - (x8 - x) - w8) / 2) & ~1;
+    if (w8 < 8 || h2 < 2 || f->width > 4 * w8 || f->height > 4 * h2)
+        return rgb_refuse(v, "shrunk more than 4:1 (or too small)");
+    if (f->colorspace == AVCOL_SPC_BT709)
+        how |= HWVIDEO_RGB_BT709;
+    if (f->color_range == AVCOL_RANGE_JPEG)
+        how |= HWVIDEO_RGB_FULL_RANGE;
+    r = hwvideo_frame_to_rgb_start(hf, p + (size_t)y * pitch + (size_t)x8 * 4, pitch, w8, h2, how);
+    if (r == HWVIDEO_AGAIN)
+        return AVERROR(EBUSY);
+    if (r != HWVIDEO_OK)
+        return rgb_refuse(v, hwvideo_rgb_error() ? hwvideo_rgb_error() : "refused");
+    if (!(v->rgb_frame = av_frame_clone(f))) {     /* (held until it's done) */
+        hwvideo_rgb_stop();
+        return AVERROR(ENOMEM);
+    }
+    v->rgb_t0 = av_gettime_relative();
+    if (x8 > x)
+        fill_black(p, pitch, x, y, x8 - x, rh);
+    if (x + rw > x8 + w8)
+        fill_black(p, pitch, x8 + w8, y, x + rw - (x8 + w8), rh);
+    if (rh > h2)
+        fill_black(p, pitch, x8, y + h2, w8, rh - h2);
+    return 0;
+#else
+    (void)v; (void)pixels; (void)pitch; (void)w; (void)h; (void)bgr; (void)flags;
+    return AVERROR(ENOSYS);
+#endif
+}
+
+int reelcore_draw_hw_poll(ReelCore *v)
+{
+#ifdef REELCORE_HWVIDEO
+    int r;
+    if (!v || !v->rgb_frame)
+        return 1;
+    if ((r = hwvideo_rgb_poll()) == 0)
+        return 0;
+    av_frame_free(&v->rgb_frame);
+    if (r < 0) {
+        v->rgb_errors++;
+        av_log(NULL, AV_LOG_WARNING, "reelcore: the IPU stopped answering (%s): that picture drawn again\n",
+               hwvideo_rgb_error() ? hwvideo_rgb_error() : "?");
+        return AVERROR_EXTERNAL;
+    }
+    v->rgb_n++;
+    v->t_rgb += av_gettime_relative() - v->rgb_t0;
+    return 1;
+#else
+    (void)v;
+    return 1;
+#endif
+}
+
+int reelcore_draw_hw_busy(const ReelCore *v)
+{
+    return v && v->rgb_frame;
+}
+
+int reelcore_draw_hw_ready(ReelCore *v)
+{
+#ifdef REELCORE_HWVIDEO
+    AVFrame *f;
+    return v && v->vc_rgb && !v->rgb_frame && !reelcore_layers_shown(v) && (f = cur_frame(v)) != NULL &&
+           hwvideo_frame_find(f->data[0]) != NULL;
+#else
+    (void)v;
+    return 0;
+#endif
+}
+
+void reelcore_draw_hw_stop(ReelCore *v)
+{
+#ifdef REELCORE_HWVIDEO
+    if (v && v->rgb_frame) {
+        hwvideo_rgb_stop();
+        av_frame_free(&v->rgb_frame);
+    }
+#else
+    (void)v;
+#endif
+}
+
 /* ---------------------------------------------------------------- options */
 
 int reelcore_set_speed(ReelCore *v, double speed)
@@ -7547,6 +7698,7 @@ void reelcore_poll_decoder(ReelCore *v)
 void reelcore_hw_close_all(void)
 {
 #ifdef REELCORE_HWVIDEO
+    hwvideo_rgb_stop();                    /* (the IPU stopped writing first) */
     hwvideo_close_all();
 #endif
 #ifdef REELCORE_VCDEC

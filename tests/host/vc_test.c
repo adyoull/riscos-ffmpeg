@@ -71,15 +71,54 @@ static AVFrame *vpu_held;
 /* hwvideo's probe, for the backend h264_reelhw would use: this one */
 #include <hwvideo.h>
 static const char *fake_backend;             /* "vcdec", "coda", or NULL: none */
+static int fake_rgb;                         /* ... with HWVIDEO_FEAT_RGB (the ARMX6's IPU2) */
 void hwvideo_config_init(hwvideo_config *c) { memset(c, 0, sizeof *c); }
 int hwvideo_probe(const hwvideo_config *c, hwvideo_caps *caps)
 {
     (void)c;
     memset(caps, 0, sizeof *caps);
     caps->name = fake_backend;
+    caps->features = fake_rgb ? HWVIDEO_FEAT_RGB : 0;
     return fake_backend ? HWVIDEO_OK : HWVIDEO_UNSUPPORTED;
 }
 void hwvideo_close_all(void) { }
+/* hwvideo 0.7's IPU conversion (the ARMX6): a stand-in that writes the
+   rectangle it's given with 0x77 bytes once "done", after rgb_polls_left
+   polls (or fails then, rgb_fail) */
+static int rgb_started, rgb_w, rgb_h, rgb_stride, rgb_stops, rgb_polls_left, rgb_fail, rgb_finds;
+static unsigned rgb_how;
+static uint8_t *rgb_dest, *rgb_dest_seen;   /* (the last start's destination, for the checks) */
+static int rgb_frame_token;
+hwvideo_frame *hwvideo_frame_find(const void *plane0)
+{
+    rgb_finds++;
+    return plane0 ? (hwvideo_frame *)&rgb_frame_token : NULL;
+}
+int hwvideo_frame_to_rgb_start(hwvideo_frame *f, void *dest, int dest_stride, int w, int h, unsigned flags)
+{
+    if (f != (hwvideo_frame *)&rgb_frame_token || w % 8 || h % 2 || ((uintptr_t)dest & 7) || dest_stride % 8)
+        return HWVIDEO_EINVAL;
+    if (rgb_dest)
+        return HWVIDEO_AGAIN;
+    rgb_started++;
+    rgb_dest = rgb_dest_seen = dest; rgb_stride = dest_stride; rgb_w = w; rgb_h = h; rgb_how = flags;
+    rgb_polls_left = 2;
+    return HWVIDEO_OK;
+}
+int hwvideo_rgb_poll(void)
+{
+    if (!rgb_dest)
+        return 1;
+    if (rgb_polls_left-- > 0)
+        return 0;
+    if (!rgb_fail)
+        for (int y = 0; y < rgb_h; y++)
+            memset(rgb_dest + (size_t)y * rgb_stride, 0x77, (size_t)rgb_w * 4);
+    rgb_dest = NULL;
+    return rgb_fail ? HWVIDEO_ERROR : 1;
+}
+void hwvideo_rgb_stop(void) { if (rgb_dest) rgb_stops++; rgb_dest = NULL; }
+const char *hwvideo_rgb_error(void) { return "stand-in"; }
 #endif
 static int output_hw = -1, vc_is_hevc, hw_live, to_i420_calls, to_half_calls, half_refused;
 static long conv_px, drawn_px;          /* output pixels the block converted; pixels drawn */
@@ -973,6 +1012,103 @@ int main(int argc, char **argv)
     CHECK(!strcmp(decoder_line(a.info), "VideoCore (h264_reelhw)") && zero_copy == -1 && out_buffers == 9 &&
           a.decoder == REELCORE_DECODER_VIDEOCORE, "h264_reelhw on vcdec: '%s', zero_copy %d, out_buffers %d, stats %d",
           decoder_line(a.info), zero_copy, out_buffers, a.decoder);
+    /* ... on the ARMX6 with the IPU (hwvideo 0.7, REELCORE_HW_RGB): zero
+       copy (the IPU reads the VPU's own buffers), one buffer more; the
+       picture placed as reelcore_draw_pixels would, narrowed to a multiple
+       of 8 and an even height, from an address in 8s, the strips beside it
+       black; the frame held until done; refused where it can't (TRGB, a
+       cropped picture); a failure said; stopped at the close */
+    fake_backend = "coda";
+    fake_rgb = 1;
+    {
+        ReelCore *v;
+        int r = 0, got = 0;
+        double t0 = fake_time;
+        enum { W = 334, H = 193, PITCH = 1344 };    /* (a sprite-shaped area, 8-byte pitch) */
+        static uint8_t buf[PITCH * H + 8];
+        uint8_t *dst = (uint8_t *)(((uintptr_t)buf + 7) & ~(uintptr_t)7);
+        out_buffers = zero_copy = -1;
+        vc_ctx = NULL; failed = 0;
+        v = reelcore_open(argv[1], REELCORE_NO_AUDIO | REELCORE_HW_RGB);
+        CHECK(v != NULL, "IPU: open");
+        for (int i = 0; v && i < 2000 && !got && fake_time - t0 < 10; i++) {
+            r = reelcore_update(v);
+            fake_time += 0.01;
+            got = r == REELCORE_NEW_FRAME;
+        }
+        if (v && got) {
+            int x, y, rw, rh, s1, s2, s3, s4, busy1, p1, p2, p3, black = 1, inside = 1;
+            ReelCoreStats st;
+            memset(dst, 0x55, (size_t)PITCH * H);
+            reelcore_place(v, W, H, 0, &x, &y, &rw, &rh);
+            s1 = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS);
+            busy1 = reelcore_draw_hw_busy(v);
+            s2 = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS);
+            p1 = reelcore_draw_hw_poll(v);
+            p2 = reelcore_draw_hw_poll(v);
+            p3 = reelcore_draw_hw_poll(v);
+            /* the picture's rectangle: the IPU's part 0x77, the rest of it black, outside it untouched */
+            for (int j = 0; j < H; j++)
+                for (int i = 0; i < W; i++) {
+                    uint8_t c = dst[(size_t)j * PITCH + i * 4];
+                    int in_pic = i >= x && i < x + rw && j >= y && j < y + rh;
+                    int in_ipu = dst + (size_t)j * PITCH + i * 4 >= rgb_dest_seen &&
+                                 i >= (int)((rgb_dest_seen - dst) % PITCH) / 4 &&
+                                 i < (int)((rgb_dest_seen - dst) % PITCH) / 4 + rgb_w &&
+                                 j >= (int)((rgb_dest_seen - dst) / PITCH) && j < (int)((rgb_dest_seen - dst) / PITCH) + rgb_h;
+                    if (in_ipu && c != 0x77) inside = 0;
+                    if (in_pic && !in_ipu && c != 0) black = 0;
+                    if (!in_pic && c != 0x55) black = 0;
+                }
+            s3 = reelcore_draw_hw_start(v, dst, PITCH, W, H, 1, REELCORE_NO_BORDERS);   /* TRGB */
+            s4 = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS | REELCORE_FILL);   /* cropped */
+            printf("  h264_reelhw on coda with the IPU: zero_copy %d, out_buffers %d; picture %dx%d at %d,%d of %dx%d, "
+                   "the IPU %dx%d (%s); start %d, again %d, polls %d %d %d; TRGB %d, cropped %d\n", zero_copy, out_buffers,
+                   rw, rh, x, y, W, H, rgb_w, rgb_h, inside && black ? "strips black, rest untouched" : "WRONG", s1, s2,
+                   p1, p2, p3, s3, s4);
+            CHECK(zero_copy == -1 && out_buffers > 6, "IPU: zero_copy %d (want it not asked: zero copy), out_buffers %d",
+                  zero_copy, out_buffers);
+            CHECK(s1 == 0 && busy1 && s2 == AVERROR(EBUSY) && p1 == 0 && p2 == 0 && p3 == 1 && !reelcore_draw_hw_busy(v),
+                  "IPU: start %d busy %d, again %d, polls %d %d %d", s1, busy1, s2, p1, p2, p3);
+            CHECK(rgb_w % 8 == 0 && rgb_h % 2 == 0 && rgb_w > rw - 9 && rgb_w <= rw && rgb_h >= rh - 1 && inside && black,
+                  "IPU: %dx%d for a %dx%d picture; the IPU's part written %d, strips black and the rest untouched %d",
+                  rgb_w, rgb_h, rw, rh, inside, black);
+            CHECK(s3 == AVERROR(ENOSYS) && s4 == AVERROR(ENOSYS), "IPU: TRGB %d, cropped %d (want ENOSYS)", s3, s4);
+            /* a failure: said, and the next one goes */
+            rgb_fail = 1;
+            s1 = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS);
+            while ((p1 = reelcore_draw_hw_poll(v)) == 0)
+                ;
+            rgb_fail = 0;
+            reelcore_stats(v, &st);
+            CHECK(s1 == 0 && p1 == AVERROR_EXTERNAL && st.hw_rgb == 1 && st.hw_rgb_errors == 1 && st.hw_rgb_refused == 2,
+                  "IPU failing: start %d, poll %d; stats %u done, %u failed, %u refused", s1, p1, st.hw_rgb,
+                  st.hw_rgb_errors, st.hw_rgb_refused);
+            /* one under way at the close: stopped first */
+            rgb_stops = 0;
+            s1 = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS);
+            reelcore_close(v);
+            v = NULL;
+            CHECK(s1 == 0 && rgb_stops == 1, "IPU at the close: start %d, stopped %d", s1, rgb_stops);
+        } else
+            CHECK(0, "IPU: no picture");
+        if (v)
+            reelcore_close(v);
+        /* not asked for: copied as before, and never the IPU */
+        out_buffers = zero_copy = -1;
+        v = reelcore_open(argv[1], REELCORE_NO_AUDIO);
+        got = 0;
+        for (int i = 0; v && i < 2000 && !got; i++) {
+            got = reelcore_update(v) == REELCORE_NEW_FRAME;
+            fake_time += 0.01;
+        }
+        if (v) {
+            int s = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS);
+            CHECK(zero_copy == 0 && s == AVERROR(ENOSYS), "IPU not asked for: zero_copy %d, start %d", zero_copy, s);
+            reelcore_close(v);
+        }
+    }
+    fake_rgb = 0;
     fake_backend = NULL;
 #endif
     reelhw_mode = 0;

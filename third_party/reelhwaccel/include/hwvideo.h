@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.5.2"
+#define HWVIDEO_VERSION "0.7"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -41,6 +41,7 @@
 #define HWVIDEO_BACKEND_VCDEC   1
 #define HWVIDEO_BACKEND_CODA    2
 #define HWVIDEO_BACKEND_HEVCDEC 3
+#define HWVIDEO_BACKEND_V4L2    4   /* (0.6) RISC OS on Linux: Linux's own stateful decoder (V4L2) */
 
 /* kinds */
 #define HWVIDEO_KIND_STREAM  1   /* hwvideo_send / hwvideo_receive */
@@ -55,6 +56,7 @@
 #define HWVIDEO_FEAT_HALF         (1u << 4)   /* hwvideo_frame_to_i420_half */
 #define HWVIDEO_FEAT_10BIT        (1u << 5)   /* 10-bit streams */
 #define HWVIDEO_FEAT_DIRECT       (1u << 6)   /* frames left where the decoder wrote them (no copy) */
+#define HWVIDEO_FEAT_RGB          (1u << 7)   /* (0.7) hwvideo_frame_to_rgb_start: in hardware (the ARMX6's IPU2) */
 
 /* frame layouts (hwvideo_frame_info.layout): for programs that read
    frames themselves; the conversions work for all of them */
@@ -86,7 +88,7 @@ typedef struct {
 
 typedef struct {
     int backend;                /* HWVIDEO_BACKEND_... */
-    const char *name;           /* "vcdec", "coda", "hevcdec" */
+    const char *name;           /* "vcdec", "coda", "hevcdec", "v4l2" */
     int kind;                   /* HWVIDEO_KIND_... */
     int max_width, max_height;
     unsigned features;          /* HWVIDEO_FEAT_... */
@@ -149,8 +151,8 @@ hwvideo_frame *hwvideo_frame_from_hevcdec(struct hevcdec_frame *f, int x, int y,
 /* frames, from either kind */
 void hwvideo_frame_info_get(const hwvideo_frame *f, hwvideo_frame_info *info);
 /* the frame's own planes, to read in place (no copy), while it's held:
-   HWVIDEO_OK for an I420 frame of the decoder's (vcdec's), else
-   HWVIDEO_UNSUPPORTED (convert it instead) */
+   HWVIDEO_OK for an I420 frame of a stream decoder's (vcdec, coda, v4l2),
+   else HWVIDEO_UNSUPPORTED (convert it instead: (0.6) v4l2 may give NV12) */
 int hwvideo_frame_planes(const hwvideo_frame *f, const uint8_t *planes[3], int strides[3]);
 int hwvideo_frame_done(hwvideo_frame *f);          /* 1 ready, 0 not yet: never waits */
 int hwvideo_frame_prepare(hwvideo_frame *f);       /* 1 ready (and readable on any core), 0 not yet */
@@ -161,6 +163,39 @@ int hwvideo_frame_to_i420_half(hwvideo_frame *f, uint8_t *const planes[3], const
 /* 10-bit samples in 16-bit words (FFmpeg's YUV420P10): a 10-bit frame only */
 int hwvideo_frame_to_i420_16(hwvideo_frame *f, uint16_t *const planes[3], const int strides[3]);
 void hwvideo_frame_release(hwvideo_frame *f);
+
+/* (0.7) a frame converted to 32bpp RGB and scaled in hardware, while the ARM does something else: on the
+   ARMX6 (coda's frames, HWVIDEO_FEAT_RGB), the i.MX6's IPU2. Bytes R, G, B, T in memory (the word &TTBBGGRR:
+   the desktop's 32bpp "TBGR"), T written 0. The frame's visible picture is scaled to w x h (w a multiple of 8, h
+   even; at most 4:1 smaller) and written at dest, dest_stride bytes a line: the screen, or any memory that is
+   physically contiguous (dest and dest_stride multiples of 8). The YCbCr matrix: BT.601 unless
+   HWVIDEO_RGB_BT709; video range unless HWVIDEO_RGB_FULL_RANGE. One conversion at a time per program; keep
+   the frame (and the destination) until hwvideo_rgb_poll says it's done.
+   HWVIDEO_OK started; HWVIDEO_UNSUPPORTED not here, or not this frame, size or memory (hwvideo_rgb_error says
+   why): convert in software instead; HWVIDEO_AGAIN one already under way; HWVIDEO_EINVAL.
+   Tiled as Linux's ipu-image-convert (at most 1024 a side, a tile started when the last has finished), each tile
+   sampling a hair differently from one big picture; within 4 of floating point on the ARMX6. IPU2 writes about 50
+   megapixels a second: 1080p to 1280x720 in 29 ms, to 1920x1080 in 44 ms, to 960x540 in 16 ms; 640x360 to
+   1920x1080 in 36 ms. Each program resets IPU2 at its first conversion (and after one that hung), as Linux at
+   its start: a hung IC otherwise stays hung for everyone. */
+#define HWVIDEO_RGB_BT709      1u
+#define HWVIDEO_RGB_FULL_RANGE 2u
+int hwvideo_frame_to_rgb_start(hwvideo_frame *f, void *dest, int dest_stride, int w, int h, unsigned flags);
+/* 1 done (or none under way), 0 not yet: never waits (it starts the next tile when one is done, so the time
+   between calls adds to each tile's: 1080p is 2 x 2 tiles; call it often, e.g. at each Wimp poll with a short
+   poll interval); HWVIDEO_ERROR the hardware stopped answering (the conversion abandoned, IPU2 reset) */
+int hwvideo_rgb_poll(void);
+void hwvideo_rgb_stop(void);                  /* one under way abandoned (the tile under way let finish: up to 0.1 s) */
+const char *hwvideo_rgb_error(void);
+/* the frame, given out and not released, whose first plane (its Y, as hwvideo_frame_planes gives it) is at
+   plane0, if hwvideo_frame_to_rgb_start could take it: NULL otherwise. For a program that has only the planes:
+   FFmpeg's h264_reelhw with zero_copy (its default) gives AVFrames whose data[0] is the frame's own Y, so
+   hwvideo_frame_find(avframe->data[0]); keep the AVFrame until hwvideo_rgb_poll says the conversion is done */
+hwvideo_frame *hwvideo_frame_find(const void *plane0);
+/* physically contiguous memory, not cacheable, for hwvideo_frame_to_rgb_start's destination when it isn't the
+   screen (a sprite's pixels, say); reading it back is slow (uncached): NULL if none (hwvideo_rgb_error) */
+void *hwvideo_rgb_alloc(size_t size);
+void hwvideo_rgb_free(void *p);
 
 const char *hwvideo_error(const hwvideo *d);
 void hwvideo_get_stats(const hwvideo *d, hwvideo_stats *s);

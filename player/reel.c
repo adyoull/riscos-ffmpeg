@@ -64,6 +64,7 @@
 #include "sources.h"                   /* files, and web addresses given in text */
 #include "../common/version.h"
 #include "../common/proginfo.h"   /* Info: the standard About this program window */
+#include "libavutil/time.h"             /* (av_gettime_relative: the log's times, the drawing's) */
 
 /* Big heap in a dynamic area (the default would share the WimpSlot). Its
    maximum is logical address space reserved whole when the area is made,
@@ -78,7 +79,6 @@
 #include <EGL/eglext_riscos.h>
 #include "ffegl.h"                      /* ffegl_draw_surface: reelcore's pictures into EGL */
 #include "libavutil/error.h"            /* (AVERROR: ffegl_video_draw) */
-#include "libavutil/time.h"             /* (av_gettime_relative: the log's update time) */
 const char *const __dynamic_da_name = "ReelEGL Heap";
 #else
 const char *const __dynamic_da_name = "Reel Heap";
@@ -138,6 +138,7 @@ int __dynamic_da_max_size = 128 << 20;
 #define APP     "ReelEGL"
 #define ICON    "!reelegl"
 #define PURPOSE "Video player, EGL"
+#define IPU_WANTED 0        /* (the IPU writes the screen: Reel's straight-to-screen drawing only) */
 #else
 #define APP     "Reel"
 #define ICON    "!reel"
@@ -261,6 +262,7 @@ static struct {
                                            screen, the conversion and the VPU not counted: those are
                                            convert and decode; ReelEGL: all of it) */
     unsigned direct_n;                  /* pictures converted straight into screen memory */
+    unsigned ipu_redrawn;               /* ... by the IPU, then redrawn (covered or moved meanwhile) */
     int ov_cover_cs;                    /* when the overlay was last looked at for windows over it (no new pictures) */
     int ov_pending;                     /* a picture waiting for the overlay's next switch */
     unsigned ov_waited, ov_replaced;    /* for the stats: pictures that waited; replaced before shown */
@@ -779,7 +781,7 @@ static void format_time(char *buf, size_t n, double s)
 /* Full screen with Vsync: the picture converted (into the sprite, or the
    EGL surface), waiting for the screen's next refresh to be plotted
    (show_frame_now) */
-static struct { int ready, vsync, cs, now; } spw;
+static struct { int ready, vsync, cs, now, ipu; } spw;   /* ipu: (Reel) the IPU to draw it at the refresh */
 
 #ifndef REEL_EGL   /* the Reel build: a sprite plotted with OS_SpriteOp */
 /* On the Pi small sprites weren't always replotted with their new contents
@@ -806,6 +808,10 @@ static struct {
     int off;                            /* Reel$DirectDraw 0 */
     int stale;                          /* the sprite doesn't hold the picture on screen */
     int said;                           /* logged the first time */
+    int ipu_off;                        /* Reel$IPU 0 */
+    int ipu_said;
+    int ipu_win, ipu_ox, ipu_oy;        /* the window, and its work area's screen position, at the IPU's start */
+    box_t ipu_box;                      /* the screen box the IPU is writing (OS units) */
 #ifdef REEL_TEST
     uint8_t *at;                        /* where the last one went (the sprite's top left), if all on the screen */
     int pitch;
@@ -906,6 +912,18 @@ static void sprite_plot(int x, int y1, const box_t *clip)
     swi(OS_SpriteOp, &r);
 }
 
+/* The ARMX6's IPU2 (hwvideo 0.7): the picture converted and scaled by
+   hardware straight into the screen, while Reel goes back to the Wimp
+   (reelcore_draw_hw_start): the conversion off the CPU. It takes 18 ms for
+   720p 1:1 and 29-44 ms for 1080p to a 720p-1080p window (swscale took
+   10 ms at 720p 1:1 on core 0, about 22 at 1080p), in tiles each started
+   when the last is done (ipu_poll, at every Wimp poll, with nulls coming at
+   once while one is under way). The next picture waits for it (as for a
+   refresh: show_frame_now). When it's done the window is looked at again:
+   if anything was opened over the picture meanwhile, or it moved, what the
+   IPU wrote there is redrawn. Reel$IPU 0 switches it off. */
+#define IPU_WANTED (!direct.off && !direct.ipu_off)
+
 /* Can this picture go straight into screen memory? (Its rectangle not
    known yet: direct_draw decides that.) */
 static int direct_possible(void)
@@ -923,7 +941,7 @@ static int direct_possible(void)
    clip): if it holds all of want (the picture, work area OS units; area:
    the sprite's box, bars and all), the picture converted into the screen
    there and 1; else 0, nothing done. */
-static int direct_draw(const int *b, box_t want, box_t area)
+static int direct_draw(int w, const int *b, box_t want, box_t area)
 {
     int ox = b[1] - b[5], oy = b[4] - b[6];          /* screen position of work area (0,0) */
     int vars[3] = { 148, 6, -1 }, out[2];           /* ScreenStart, LineLength */
@@ -939,6 +957,20 @@ static int direct_draw(const int *b, box_t want, box_t area)
        which isn't, is written) */
     col = (ox + area.x0) >> S.xeig;
     row = (S.scr_h - (oy + area.y1)) >> S.yeig;
+    if (!direct.ipu_off && !reelcore_draw_hw_busy(S.v) &&
+        reelcore_draw_hw_start(S.v, (uint8_t *)(intptr_t)out[0] + row * out[1] + col * 4, out[1], S.spr_w, S.spr_h,
+                               S.trgb, pic_flags_of[S.pic_mode] | REELCORE_NO_BORDERS) == 0) {
+        if (!direct.ipu_said)
+            lg("drawing with the IPU straight into the screen");
+        direct.ipu_said = 1;
+        direct.ipu_win = w;
+        direct.ipu_ox = ox;
+        direct.ipu_oy = oy;
+        direct.ipu_box = (box_t){ ox + want.x0, oy + want.y0, ox + want.x1, oy + want.y1 };
+        direct.stale = 1;
+        S.direct_n++;
+        return 1;
+    }
     if (reelcore_draw_pixels(S.v, (uint8_t *)(intptr_t)out[0] + row * out[1] + col * 4, out[1], S.spr_w, S.spr_h,
                              S.trgb, pic_flags_of[S.pic_mode] | REELCORE_NO_BORDERS | REELCORE_ONE_CORE) != 0)
         return 0;
@@ -952,6 +984,48 @@ static int direct_draw(const int *b, box_t want, box_t area)
     direct.said = 1;
     direct.stale = 1;
     S.direct_n++;
+    return 1;
+}
+
+
+/* The IPU's conversion under way taken on (each tile starts the next):
+   0 still going, 1 done (or none). Done, the picture is checked to have
+   stayed where it was, uncovered; if not, the screen there is redrawn
+   (another task's window opened over it meanwhile had the picture written
+   over it). Failed: the picture redrawn (the sprite, by swscale). */
+static int ipu_poll(void)
+{
+    int r, b[11], all = 0;
+    _kernel_swi_regs rr;
+    if (!S.v || !reelcore_draw_hw_busy(S.v))
+        return 1;
+    if ((r = reelcore_draw_hw_poll(S.v)) == 0)
+        return 0;
+    b[0] = direct.ipu_win;
+    b[1] = direct.ipu_box.x0 - direct.ipu_ox;    /* (work area: as it was) */
+    b[2] = direct.ipu_box.y0 - direct.ipu_oy;
+    b[3] = direct.ipu_box.x1 - direct.ipu_ox;
+    b[4] = direct.ipu_box.y1 - direct.ipu_oy;
+    rr.r[1] = (intptr_t)b;
+    if (r == 1 && !swi(Wimp_UpdateWindow, &rr)) {
+        int more = rr.r[0];
+        all = more && b[1] - b[5] == direct.ipu_ox && b[4] - b[6] == direct.ipu_oy &&
+              b[7] <= direct.ipu_box.x0 && b[8] <= direct.ipu_box.y0 && b[9] >= direct.ipu_box.x1 &&
+              b[10] >= direct.ipu_box.y1;
+        while (more) {                  /* (nothing drawn: the update just finished) */
+            rr.r[1] = (intptr_t)b;
+            more = swi(Wimp_GetRectangle, &rr) ? 0 : rr.r[0];
+        }
+    }
+    if (!all) {
+        rr.r[0] = -1;                   /* the screen there: every window's part redrawn */
+        rr.r[1] = direct.ipu_box.x0;
+        rr.r[2] = direct.ipu_box.y0;
+        rr.r[3] = direct.ipu_box.x1;
+        rr.r[4] = direct.ipu_box.y1;
+        swi(Wimp_ForceRedraw, &rr);
+        S.ipu_redrawn++;
+    }
     return 1;
 }
 
@@ -2418,6 +2492,8 @@ static int show_frame_now(void)
     _kernel_swi_regs r;
     int w = S.fullscreen ? S.full : S.win;
     box_t pic = S.fullscreen ? (box_t){ 0, -S.vis_h, S.vis_w, 0 } : S.pic, area = pic;
+    if (!ipu_poll())
+        return 1;                       /* the IPU still on the last one: this one waits (as for a refresh) */
     if (S.fullscreen && S.vsync && !reelcore_paused(S.v)) {
         /* No tearing: plotted as a refresh starts. Not by waiting for it
            (OS_Byte 19 busy-waits, up to a whole refresh, 8 ms on average
@@ -2427,7 +2503,13 @@ static int show_frame_now(void)
            in hand (if not, it waits as before: tick). Plotted anyway
            after 50 ms: a machine whose counter doesn't move. */
         if (!spw.ready) {
-            sprite_draw_frame();
+            /* the IPU (the ARMX6) started as the refresh begins, straight
+               into the screen, rather than the sprite converted now and
+               plotted then (8 MB at 1080p, from the VPU's uncached
+               buffers): see direct_draw */
+            spw.ipu = !direct.ipu_off && direct_possible() && reelcore_draw_hw_ready(S.v);
+            if (!spw.ipu)
+                sprite_draw_frame();
             reelcore_poll_decoder(S.v);  /* (the ARMX6's VPU: its next picture started) */
             spw.ready = 1;
             spw.vsync = ov_vsyncs();
@@ -2436,6 +2518,8 @@ static int show_frame_now(void)
         if (ov_vsyncs() == spw.vsync && now_cs() - spw.cs < 5 && !spw.now)
             return 1;
         spw.ready = 0;
+        if (spw.ipu && !(direct_now = direct_possible() && reelcore_draw_hw_ready(S.v)))
+            sprite_draw_frame();        /* (no longer: the sprite after all) */
     } else {
         spw.ready = 0;
         if (!(direct_now = direct_possible()))
@@ -2460,7 +2544,7 @@ static int show_frame_now(void)
         direct.stale = 1;               /* (not drawn anywhere: converted when it's next redrawn) */
     if (direct_now && more) {
         int64_t t1 = av_gettime_relative();
-        if (direct_draw(b, pic, area)) {
+        if (direct_draw(w, b, pic, area)) {
             r.r[1] = (intptr_t)b;       /* (all of it in that one: the update finished) */
             more = swi(Wimp_GetRectangle, &r) ? 0 : r.r[0];
         } else
@@ -3185,7 +3269,8 @@ static void play_source(const source_t *src)
     v = reelcore_open_source(&cs, (S.loop && S.list_n <= 1 ? REELCORE_LOOP : 0) | REELCORE_ASYNC |
                              (getenv(APP "$NoAutoFast") ? REELCORE_NO_AUTOFAST : 0) |
                              (getenv(APP "$NoVideoCore") ? REELCORE_NO_VIDEOCORE : 0) |
-                             (getenv(APP "$NoHEVCBlock") ? REELCORE_NO_HEVC_BLOCK : 0));
+                             (getenv(APP "$NoHEVCBlock") ? REELCORE_NO_HEVC_BLOCK : 0) |
+                             (IPU_WANTED ? REELCORE_HW_RGB : 0));
     if (!v) {
         char msg[300];
         snprintf(msg, sizeof(msg), "%s: %s", name, reelcore_last_error());
@@ -5647,7 +5732,7 @@ static void tick(void)
         char d[600];
         /* what each picture cost (full screen too, where Media info can't be seen) */
         static ReelCoreStats p;
-        static unsigned p_draw_n, p_waited, p_replaced, p_direct;
+        static unsigned p_draw_n, p_waited, p_replaced, p_direct, p_ipu_redrawn;
         static double p_draw_ms;
         ReelCoreStats st;
         unsigned dec, shown, draws, conv;
@@ -5664,15 +5749,17 @@ static void tick(void)
         draws = S.draw_n - p_draw_n;
         reelcore_debug(S.v, d, sizeof(d));
         lg("%s; %d nulls, %d pictures in %.2f s, asleep %u%%; ms a picture: decode %.1f (%s), convert %.1f (to %dx%d), "
-           "draw %.1f (%u of %u straight to the screen), deinterlace %.1f; %.0f ms updating; overlay: %u waited for a "
-           "refresh, %u replaced", d, S.log_nulls,
+           "draw %.1f (%u of %u straight to the screen; IPU %u, %.1f ms each, %u redrawn), deinterlace %.1f; %.0f ms "
+           "updating; overlay: %u waited for a refresh, %u replaced", d, S.log_nulls,
            S.log_frames, (t - S.log_cs) / 100.0,
            (unsigned)((S.slept_cs - S.log_slept) * 100 / (t - S.log_cs)),
            dec ? (st.decode_time - p.decode_time) * 1000 / dec : 0.0, decoder_name(&st, 0),
            conv ? (st.convert_time - p.convert_time) * 1000 / conv : 0.0, st.convert_w, st.convert_h,   /* (a picture drawn:
                                    one replaced before its refresh isn't converted; by those shown it read 9.5 ms at
                                    4K 10-bit, half the 18 each conversion took) */
-           draws ? (S.draw_ms - p_draw_ms) / draws : 0.0, S.direct_n - p_direct, draws,
+           draws ? (S.draw_ms - p_draw_ms) / draws : 0.0, S.direct_n - p_direct, draws, st.hw_rgb - p.hw_rgb,
+           st.hw_rgb > p.hw_rgb ? (st.hw_rgb_time - p.hw_rgb_time) * 1000 / (st.hw_rgb - p.hw_rgb) : 0.0,
+           S.ipu_redrawn - p_ipu_redrawn,
            st.deinterlaced > p.deinterlaced ? (st.deinterlace_time - p.deinterlace_time) * 1000 / (st.deinterlaced - p.deinterlaced) : 0.0,
            S.log_update_us / 1000.0, S.ov_waited - p_waited, S.ov_replaced - p_replaced);
         if (st.hb_cache_cleans < p.hb_cache_cleans || st.hb_convert_waits < p.hb_convert_waits || st.hb_skipped < p.hb_skipped)
@@ -5695,6 +5782,7 @@ static void tick(void)
         p_draw_n = S.draw_n;
         p_draw_ms = S.draw_ms;
         p_direct = S.direct_n;
+        p_ipu_redrawn = S.ipu_redrawn;
         S.log_slept = S.slept_cs;
         S.log_cs = t;
         S.log_nulls = S.log_frames = 0;
@@ -6020,6 +6108,10 @@ int reel_main(int argc, char **argv)
         direct.off = e && !strcmp(e, "0");
         if (direct.off)
             lg(APP "$DirectDraw 0: the picture always through the sprite");
+        e = getenv(APP "$IPU");
+        direct.ipu_off = e && !strcmp(e, "0");
+        if (direct.ipu_off)
+            lg(APP "$IPU 0: the picture converted by swscale");
     }
 #endif
     choices_load();
@@ -6034,10 +6126,15 @@ int reel_main(int argc, char **argv)
 
     for (;;) {
         int playing = (S.v && !S.ended && !reelcore_paused(S.v)) || S.opening;
+#ifndef REEL_EGL
+        int ipu = (ipu_poll(), S.v && reelcore_draw_hw_busy(S.v));   /* (a conversion under way: nulls at once) */
+#else
+        int ipu = 0;
+#endif
         /* (the pointer hidden, paused: nulls a few times a second, to see it move) */
         int watching = !playing && ptr.hidden;
-        int sleep_cs = playing ? S.idle_cs : watching ? 10 : 0;
-        r.r[0] = (playing || watching ? 0 : 1) | (1 << 4) | (1 << 5) | (fwd_word ? 1 << 22 : 0);
+        int sleep_cs = ipu ? 0 : playing ? S.idle_cs : watching ? 10 : 0;
+        r.r[0] = (playing || watching || ipu ? 0 : 1) | (1 << 4) | (1 << 5) | (fwd_word ? 1 << 22 : 0);
         r.r[1] = (intptr_t)block;
         r.r[3] = (intptr_t)fwd_word;    /* (bit 22: MWC's forward word, a thread wanting core 0) */
         cpu_hold_fast(playing);

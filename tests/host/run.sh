@@ -385,7 +385,7 @@ echo "== idle_test (sleeping until the next picture is due)"
 "$TOP/tests/qemu/aligntrap.sh" "$O/idle_test" "$SAMPLES/long_h264_aac_322_184.mp4" 2>&1 | grep -v "swscaler\|reelcore: \|ffegl: " || bad=1
 
 # Reel (player/reel.c) on reelcore alone (no EGL), fake Wimp, fake SDL audio
-$CC -DREEL_TEST -DREEL_NO_MAIN -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -c "$TOP/player/reel.c" -o "$O/reel.o"
+$CC -Werror=implicit-function-declaration -DREEL_TEST -DREEL_NO_MAIN -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -c "$TOP/player/reel.c" -o "$O/reel.o"
 $CC -c "$TOP/player/sources.c" -o "$O/sources.o"
 $CC -DFAKE_SDL_ONLY -I$DEVKIT/include -I$DEVKIT/include/SDL2 -I$HERE -c "$HERE/fake_sdl_gl.c" -o "$O/fake_sdl_only.o"
 $CC -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -I$HERE -c "$HERE/reel_test.c" -o "$O/reel_test.o"
@@ -462,7 +462,7 @@ env REEL_TEST_NO_MWC=1 'Reel$ClockHold'=0 "$TOP/tests/qemu/aligntrap.sh" "$O/ree
 
 # ReelEGL: the same player drawing through (fake) EGL surfaces
 $CC -DFFEGL_NO_TEXTURE -I$HERE/fake -I$S/include -I$TOP/reelcore -I$TOP/ffegl -c "$TOP/ffegl/ffegl.c" -o "$O/ffegl_notex.o"
-$CC -DREEL_EGL -DREEL_TEST -DREEL_NO_MAIN -I$HERE/fake -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -c "$TOP/player/reel.c" -o "$O/reelegl.o"
+$CC -Werror=implicit-function-declaration -DREEL_EGL -DREEL_TEST -DREEL_NO_MAIN -I$HERE/fake -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -c "$TOP/player/reel.c" -o "$O/reelegl.o"
 $CC -DFAKE_EGL_ONLY -I$HERE/fake -I$S/include -I$TOP/reelcore -I$TOP/ffegl -c "$HERE/fake_riscos.c" -o "$O/fake_egl_only.o"
 $CC -DREEL_EGL -I$HERE/fake -I$S/include -I$DEVKIT/include -I$TOP/reelcore -I$TOP/ffegl -I$HERE -c "$HERE/reel_test.c" -o "$O/reelegl_test.o"
 arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=fflush -o "$O/reelegl_test" "$O/reelegl_test.o" "$O/reelegl.o" "$O/sources.o" \

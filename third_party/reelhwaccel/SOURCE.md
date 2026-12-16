@@ -14,6 +14,13 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.43, `riscos-reelhwaccel-devkit-0.2.43.tgz` (sha256
+  357a9c352d9a3d06c0b349cc6f4f66122f84ddb0ed611ce2b38813b705ae228d, dist/r89):
+  hwvideo 0.7, which includes 0.2.42's 0.6.1. On the ARMX6, coda's frames
+  converted to 32bpp and scaled by the i.MX6's IPU2
+  (hwvideo_frame_to_rgb_start/hwvideo_rgb_poll, HWVIDEO_FEAT_RGB). Under
+  RISC OS on Linux, a v4l2 backend (bcm2835-codec on a Pi). Patch 0033 is
+  its regenerated 0004 (h264_reelhw's backend option takes "v4l2").
 - Devkit 0.2.41, `riscos-reelhwaccel-devkit-0.2.41.tgz` (sha256
   0194d555355013815d498bb57366c99b4146a6fd22f1f0577660441947bcf819, dist/r87):
   hwvideo 0.5.2. On the ARMX6 a VPU run that decoded nothing held the

@@ -23,12 +23,13 @@ so a program asks for one decoder and needn't know which:
 |---|---|
 | Raspberry Pi (VCHIQ) | the VideoCore (vcdec): the same as `h264_vchiq` |
 | R-Comp ARMX6 (i.MX6) | (0.2.34) the VPU (coda), with NXP's `vpu_fw_imx6q` (not included: NXP's licence): named by `ReelHWAccel$CODAFirmware`, else (0.2.37) `Choices:ReelHWAccel.vpu_fw_imx6q`, where the Reel package's `!VPUFirmware` installs it |
+| RISC OS on Linux (ROL) | (0.2.42, hwvideo 0.6.1) Linux's own stateful V4L2 decoder, whichever the machine has, found by asking each `/dev/video*`: bcm2835-codec on a Pi 3/4 (checked on a Pi 4: every picture within rounding of FFmpeg's), Qualcomm venus/iris on a Windows Dev Kit 2023 (not yet tried). H.264, and HEVC where the device takes it (HEVC on a Pi 4 stays with hevcdec's rpivid). Pictures I420 or NV12 |
 | Anything else | refused, so the caller uses `h264` |
 
 - **Configure:** `--enable-reelhw` (GPL), with the devkit's include and lib. Link `-lhwvideo -lhevcdec -lvcdec`.
 - **As `h264_vchiq`:** the same frames, refusals (AVERROR(ENOSYS) at open, so the caller can open `h264`), waiting and seeking.
 - **Options:**
-  - `backend`: `vcdec` or `coda`; empty means this machine's. The system variable `ReelHWAccel$Backend` does the same for any program.
+  - `backend`: `vcdec`, `coda` or (0.2.42) `v4l2`; empty means this machine's. The system variable `ReelHWAccel$Backend` does the same for any program.
   - `zero_copy`: default on.
   - `out_buffers`.
   - `drop_before`: an int64 pts in the packets' time base. Pictures before it are decoded but not output; a flush forgets it until it's given again.
@@ -53,6 +54,7 @@ so a program asks for one decoder and needn't know which:
   - **(0.2.38, hwvideo 0.4.2) Late pictures:** with `drop_before` ahead of the decoder, a receive runs the VPU picture after picture (up to 20 cs a call) until one is on time, so a player calling at about the picture rate still catches up.
   - **(0.2.36) The close line:** "coda: N runs; the VPU running N cs, idle between runs N cs; no run for want of stream N times, with every picture buffer held N times" says where a decode's time went.
   - **Seeking:** a flush (a seek) ends the sequence and starts again at the next keyframe with its SPS.
+  - **(0.2.43, hwvideo 0.7) RGB in hardware:** `hwvideo_frame_to_rgb_start` has IPU2 convert and scale a frame to 32bpp (the desktop's TBGR) into the screen or contiguous memory, while the program carries on; `hwvideo_rgb_poll` at each Wimp poll moves it along (1080p is 2 x 2 tiles). 1080p to 1280x720 in about 30 ms, to 1920x1080 in 44 ms, within 4 of floating point. With h264_reelhw's zero-copy frames, `hwvideo_frame_find(frame->data[0])` gives the hwvideo frame. See hwvideo.h.
 - **`h264_vchiq` stays** as it is, for programs that ask for the VideoCore by name.
 - **hwvideo on its own:**
   - `hwvideo_probe` and `hwvideo_open` choose the backend.

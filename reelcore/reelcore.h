@@ -48,6 +48,8 @@ typedef struct ReelCore ReelCore;
 #define REELCORE_NO_AUTOFAST 32 /* never turn the deblocking filter off by itself (see reelcore_set_fast) */
 #define REELCORE_NO_VIDEOCORE 64 /* no hardware H.264 decoder (h264_reelhw, h264_vchiq): decode on the ARM */
 #define REELCORE_NO_HEVC_BLOCK 128 /* don't try the Pi 4's HEVC block (hevc_hwdec) for HEVC: decode on the ARM */
+#define REELCORE_HW_RGB    256  /* the program will use reelcore_draw_hw_start where it can: the ARMX6's VPU's
+                                   pictures kept as its own buffers (zero copy), for the IPU to read */
 
 /* reelcore_update results */
 #define REELCORE_SAME_FRAME 0   /* nothing new to show */
@@ -300,6 +302,9 @@ typedef struct ReelCoreStats {
     unsigned hb_left_for_converters;  /* due pictures left a moment for the workers to finish */
     unsigned hb_fed_while_left;       /* ... video packets given to the decoder meanwhile */
     unsigned clock_holds;             /* no sound, the stream with nothing more yet: times the timer was held */
+    unsigned hw_rgb;                  /* pictures converted by the IPU (reelcore_draw_hw_start) */
+    double hw_rgb_time;               /* ... seconds from start to done, in all (not the CPU's) */
+    unsigned hw_rgb_errors, hw_rgb_refused;   /* the IPU stopped answering; refused (drawn by swscale) */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 
@@ -417,6 +422,25 @@ int reelcore_draw_pixels(ReelCore *v, void *pixels, int pitch, int w, int h,
    stats panel, a subtitle): it reads back the pixels under them, which is
    slow from screen memory. */
 int reelcore_layers_shown(const ReelCore *v);
+
+/* The current picture converted to 32bpp and scaled in hardware (the
+   ARMX6's IPU2; opened with REELCORE_HW_RGB), as reelcore_draw_pixels
+   would place it in w x h at pixels (with REELCORE_NO_BORDERS: the bars
+   left alone), while the program does something else. pixels: physically
+   contiguous memory, such as the screen; the picture is made a few pixels
+   narrower to a multiple of 8 (shorter to even), centred, the strips beside
+   it black. 0 started: call reelcore_draw_hw_poll often (it starts each
+   tile) until it says done, and leave the memory alone until then;
+   AVERROR(ENOSYS) not here (another decoder, a copied, deinterlaced or
+   cropped picture, TRGB, something drawn over it, ...): use
+   reelcore_draw_pixels; AVERROR(EBUSY) one under way. */
+int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, int bgr, int flags);
+/* 1 done (or none under way), 0 not yet (never waits), AVERROR_EXTERNAL the
+   IPU stopped answering (abandoned: draw that picture with reelcore_draw_pixels) */
+int reelcore_draw_hw_poll(ReelCore *v);
+int reelcore_draw_hw_busy(const ReelCore *v);   /* one under way */
+int reelcore_draw_hw_ready(ReelCore *v);         /* the current picture likely to go (none under way) */
+void reelcore_draw_hw_stop(ReelCore *v);         /* one under way abandoned (also at close) */
 
 /* Where reelcore_draw_pixels puts the picture in w x h with these flags:
    x, y (from the top left) and rw x rh; the rest is bars. 0, or

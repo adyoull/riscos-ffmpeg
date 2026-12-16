@@ -1,6 +1,6 @@
-From 3a894609c4a888e86ccf048edb07ab94b4783166 Mon Sep 17 00:00:00 2001
+From 4bf8d133e4f867da6dbe2743390f19ce3b07d5d4 Mon Sep 17 00:00:00 2001
 From: Andrew Youll <andrewyoull86@gmail.com>
-Date: Tue, 15 Dec 2026 11:27:06 +0000
+Date: Wed, 16 Dec 2026 07:09:39 +0000
 Subject: [PATCH] avcodec: h264_reelhw, H.264 on RISC OS's hardware decoder,
  whichever  the machine has
 
@@ -24,8 +24,8 @@ or ReelHWAccel$Backend), zero_copy, out_buffers, drop_before.
  configure              |   6 +
  libavcodec/Makefile    |   1 +
  libavcodec/allcodecs.c |   1 +
- libavcodec/reelhwdec.c | 397 +++++++++++++++++++++++++++++++++++++++++
- 4 files changed, 405 insertions(+)
+ libavcodec/reelhwdec.c | 398 +++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 406 insertions(+)
  create mode 100644 libavcodec/reelhwdec.c
 
 diff --git a/configure b/configure
@@ -92,10 +92,10 @@ index 5014510..14defac 100644
  extern const FFCodec ff_h264_qsv_decoder;
 diff --git a/libavcodec/reelhwdec.c b/libavcodec/reelhwdec.c
 new file mode 100644
-index 0000000..e1f0428
+index 0000000..4352744
 --- /dev/null
 +++ b/libavcodec/reelhwdec.c
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,398 @@
 +/*
 + * h264_reelhw: H.264 decoded by whichever hardware decoder this RISC OS
 + * machine has, through riscos-reelhwaccel's hwvideo: the VideoCore on a
@@ -161,7 +161,7 @@ index 0000000..e1f0428
 +    int failed;                             /* the AVERROR every call returns from now on */
 +    int64_t drop_set;                       /* the drop_before given to hwvideo */
 +    int skip_set;                           /* the skip mode given to hwvideo (from skip_frame), or -1 */
-+    char *backend;                          /* option: "" any, "vcdec", "coda" */
++    char *backend;                          /* option: "" any, "vcdec", "coda", "v4l2" */
 +    int zero_copy;                          /* option */
 +    int out_buffers;                        /* option */
 +    int64_t drop_before;                    /* option */
@@ -247,8 +247,9 @@ index 0000000..e1f0428
 +    if (s->backend && *s->backend) {
 +        if (!strcmp(s->backend, "vcdec")) c.backend = HWVIDEO_BACKEND_VCDEC;
 +        else if (!strcmp(s->backend, "coda")) c.backend = HWVIDEO_BACKEND_CODA;
++        else if (!strcmp(s->backend, "v4l2")) c.backend = HWVIDEO_BACKEND_V4L2;
 +        else {
-+            av_log(avctx, AV_LOG_ERROR, "backend %s: vcdec or coda\n", s->backend);
++            av_log(avctx, AV_LOG_ERROR, "backend %s: vcdec, coda or v4l2\n", s->backend);
 +            return AVERROR(EINVAL);
 +        }
 +    }
@@ -457,7 +458,7 @@ index 0000000..e1f0428
 +#define OFFSET(x) offsetof(ReelHWContext, x)
 +#define VD AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_DECODING_PARAM
 +static const AVOption options[] = {
-+    { "backend", "the hardware decoder: vcdec (the VideoCore) or coda (the i.MX6's VPU); empty: this machine's",
++    { "backend", "the hardware decoder: vcdec (the VideoCore), coda (the i.MX6's VPU) or v4l2 (Linux's, under RISC OS on Linux); empty: this machine's",
 +      OFFSET(backend), AV_OPT_TYPE_STRING, { .str = "" }, 0, 0, VD },
 +    { "zero_copy", "frames are the decoder's own picture buffers, not copies", OFFSET(zero_copy),
 +      AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, VD },
