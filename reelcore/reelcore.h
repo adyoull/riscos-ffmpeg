@@ -439,6 +439,11 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, i
    IPU stopped answering (abandoned: draw that picture with reelcore_draw_pixels) */
 int reelcore_draw_hw_poll(ReelCore *v);
 int reelcore_draw_hw_busy(const ReelCore *v);   /* one under way */
+/* while one is under way, a word that becomes non-zero when it has ended
+   (the ARMX6's HWVideoIPU module: IPU2's interrupt moves it on): give it to
+   Wimp_Poll (bit 22) and sleep, then reelcore_draw_hw_poll. NULL: none
+   under way, or no module (call reelcore_draw_hw_poll often instead) */
+volatile const uint32_t *reelcore_draw_hw_pollword(const ReelCore *v);
 int reelcore_draw_hw_ready(ReelCore *v);         /* the current picture likely to go (none under way) */
 void reelcore_draw_hw_stop(ReelCore *v);         /* one under way abandoned (also at close) */
 

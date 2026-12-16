@@ -14,6 +14,13 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.45, `riscos-reelhwaccel-devkit-0.2.45.tgz` (sha256
+  d1d96eb9556e4a74494284f36d6bd22776b4fb0065e265d97585c9c4b18ec393, dist/r91):
+  hwvideo 0.8 (hwvideo_rgb_pollword) and the HWVideoIPU module
+  (`modules/HWVideoIPU,ffa`, the ARMX6: IPU2's interrupt starts each tile
+  and sets a poll word when a conversion ends), shipped in !Reel and loaded
+  by its !Run. Its name, command and error numbers (&81A5C0-C1) are not yet
+  allocated by ROOL. Patch 0033 unchanged.
 - Devkit 0.2.44, `riscos-reelhwaccel-devkit-0.2.44.tgz` (sha256
   f2ab96fa7b4009630a504f53fca99eb9350df686b2d311275068117713b10145, dist/r90):
   hwvideo 0.7.1. hwvideo_send/receive (and the VPU's waits) start IPU2's

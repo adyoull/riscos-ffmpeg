@@ -263,6 +263,7 @@ static struct {
                                            convert and decode; ReelEGL: all of it) */
     unsigned direct_n;                  /* pictures converted straight into screen memory */
     unsigned ipu_redrawn;               /* ... by the IPU, then redrawn (covered or moved meanwhile) */
+    unsigned ipu_sleeps, ipu_woken;     /* Wimp polls with HWVideoIPU's word; woken by it (reason 13) */
     int ov_cover_cs;                    /* when the overlay was last looked at for windows over it (no new pictures) */
     int ov_pending;                     /* a picture waiting for the overlay's next switch */
     unsigned ov_waited, ov_replaced;    /* for the stats: pictures that waited; replaced before shown */
@@ -5731,7 +5732,7 @@ static void tick(void)
         char d[600];
         /* what each picture cost (full screen too, where Media info can't be seen) */
         static ReelCoreStats p;
-        static unsigned p_draw_n, p_waited, p_replaced, p_direct, p_ipu_redrawn;
+        static unsigned p_draw_n, p_waited, p_replaced, p_direct, p_ipu_redrawn, p_ipu_sleeps, p_ipu_woken;
         static double p_draw_ms;
         ReelCoreStats st;
         unsigned dec, shown, draws, conv;
@@ -5748,7 +5749,8 @@ static void tick(void)
         draws = S.draw_n - p_draw_n;
         reelcore_debug(S.v, d, sizeof(d));
         lg("%s; %d nulls, %d pictures in %.2f s, asleep %u%%; ms a picture: decode %.1f (%s), convert %.1f (to %dx%d), "
-           "draw %.1f (%u of %u straight to the screen; IPU %u, %.1f ms each, %u redrawn), deinterlace %.1f; %.0f ms "
+           "draw %.1f (%u of %u straight to the screen; IPU %u, %.1f ms each, %u redrawn, %u polls on its word, "
+           "%u woken by it), deinterlace %.1f; %.0f ms "
            "updating; overlay: %u waited for a refresh, %u replaced", d, S.log_nulls,
            S.log_frames, (t - S.log_cs) / 100.0,
            (unsigned)((S.slept_cs - S.log_slept) * 100 / (t - S.log_cs)),
@@ -5758,7 +5760,7 @@ static void tick(void)
                                    4K 10-bit, half the 18 each conversion took) */
            draws ? (S.draw_ms - p_draw_ms) / draws : 0.0, S.direct_n - p_direct, draws, st.hw_rgb - p.hw_rgb,
            st.hw_rgb > p.hw_rgb ? (st.hw_rgb_time - p.hw_rgb_time) * 1000 / (st.hw_rgb - p.hw_rgb) : 0.0,
-           S.ipu_redrawn - p_ipu_redrawn,
+           S.ipu_redrawn - p_ipu_redrawn, S.ipu_sleeps - p_ipu_sleeps, S.ipu_woken - p_ipu_woken,
            st.deinterlaced > p.deinterlaced ? (st.deinterlace_time - p.deinterlace_time) * 1000 / (st.deinterlaced - p.deinterlaced) : 0.0,
            S.log_update_us / 1000.0, S.ov_waited - p_waited, S.ov_replaced - p_replaced);
         if (st.hb_cache_cleans < p.hb_cache_cleans || st.hb_convert_waits < p.hb_convert_waits || st.hb_skipped < p.hb_skipped)
@@ -5782,6 +5784,8 @@ static void tick(void)
         p_draw_ms = S.draw_ms;
         p_direct = S.direct_n;
         p_ipu_redrawn = S.ipu_redrawn;
+        p_ipu_sleeps = S.ipu_sleeps;
+        p_ipu_woken = S.ipu_woken;
         S.log_slept = S.slept_cs;
         S.log_cs = t;
         S.log_nulls = S.log_frames = 0;
@@ -6126,16 +6130,26 @@ int reel_main(int argc, char **argv)
     for (;;) {
         int playing = (S.v && !S.ended && !reelcore_paused(S.v)) || S.opening;
 #ifndef REEL_EGL
-        int ipu = (ipu_poll(), S.v && reelcore_draw_hw_busy(S.v));   /* (a conversion under way: nulls at once) */
+        int ipu = (ipu_poll(), S.v && reelcore_draw_hw_busy(S.v));   /* (a conversion under way) */
+        /* with HWVideoIPU, the IPU's own word: Reel sleeps (reason 13 when
+           it's done), the next picture or more decoding waking it as usual
+           (a picture waiting for this one: 1 cs at most, decoding goes on);
+           without it, nulls at once, each moving the conversion on */
+        volatile const uint32_t *ipw = ipu ? reelcore_draw_hw_pollword(S.v) : NULL;
 #else
         int ipu = 0;
+        volatile const uint32_t *ipw = NULL;
 #endif
+        volatile const void *word = ipw ? (volatile const void *)ipw : (volatile const void *)fwd_word;
         /* (the pointer hidden, paused: nulls a few times a second, to see it move) */
         int watching = !playing && ptr.hidden;
-        int sleep_cs = ipu ? 0 : playing ? S.idle_cs : watching ? 10 : 0;
-        r.r[0] = (playing || watching || ipu ? 0 : 1) | (1 << 4) | (1 << 5) | (fwd_word ? 1 << 22 : 0);
+        int sleep_cs = ipw ? (S.ov_pending || !playing ? 1 : S.idle_cs) : ipu ? 0 : playing ? S.idle_cs : watching ? 10 : 0;
+        r.r[0] = (playing || watching || ipu ? 0 : 1) | (1 << 4) | (1 << 5) | (word ? 1 << 22 : 0);
         r.r[1] = (intptr_t)block;
-        r.r[3] = (intptr_t)fwd_word;    /* (bit 22: MWC's forward word, a thread wanting core 0) */
+        r.r[3] = (intptr_t)word;        /* (bit 22: the IPU's word while it converts, else MWC's forward word:
+                                           a thread wanting core 0) */
+        if (ipw)
+            S.ipu_sleeps++;
         cpu_hold_fast(playing);
         S.idle_cs = 0;                  /* until the next null says otherwise */
         if (sleep_cs > 0) {
@@ -6289,8 +6303,16 @@ int reel_main(int argc, char **argv)
         case 8:  key(block); break;
         case 9:  menu_select(block); break;
         case 17: case 18: message(block); break;
-        case 13:                                           /* MWC: one of our threads wants core 0 (served now) */
-            *fwd_word = 0;
+        case 13:
+#ifndef REEL_EGL
+            if (ipw) {                                     /* the IPU's conversion ended: taken now */
+                ipu_poll();
+                S.ipu_woken++;
+                S.idle_cs = 0;
+            } else
+#endif
+            if (fwd_word)
+                *fwd_word = 0;                             /* MWC: one of our threads wants core 0 (served now) */
             break;
         case 19:                                           /* a message came back: nobody answered */
             if (block[4] == MSG_DATAREQUEST && S.paste_ref && block[2] == S.paste_ref) {

@@ -7166,6 +7166,16 @@ int reelcore_draw_hw_busy(const ReelCore *v)
     return v && v->rgb_frame;
 }
 
+volatile const uint32_t *reelcore_draw_hw_pollword(const ReelCore *v)
+{
+#ifdef REELCORE_HWVIDEO
+    return v && v->rgb_frame && !v->rgb_done ? hwvideo_rgb_pollword() : NULL;
+#else
+    (void)v;
+    return NULL;
+#endif
+}
+
 int reelcore_draw_hw_ready(ReelCore *v)
 {
 #ifdef REELCORE_HWVIDEO

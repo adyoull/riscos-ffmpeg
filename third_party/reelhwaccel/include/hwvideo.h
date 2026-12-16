@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.7.1"
+#define HWVIDEO_VERSION "0.8"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -189,6 +189,11 @@ int hwvideo_frame_to_rgb_start(hwvideo_frame *f, void *dest, int dest_stride, in
    On the ARMX6, IPU2 converting slows the VPU (they share the memory): 1080p decoding alone 23 pictures a
    second, with each picture converted alongside about 15.5, whatever the output size. */
 int hwvideo_rgb_poll(void);
+/* (0.8) with the HWVideoIPU module loaded (the ARMX6), IPU2's interrupt starts each tile, and this word (in the
+   RMA) becomes non-zero when a conversion has ended: give it to Wimp_Poll (bit 22: reason 13 when it's set) and
+   sleep, then call hwvideo_rgb_poll, which says how it ended and clears the word. NULL without the module (poll
+   as before). A conversion that hangs is given up by the module within a second and the word set too. */
+volatile const uint32_t *hwvideo_rgb_pollword(void);
 void hwvideo_rgb_stop(void);                  /* one under way abandoned (the tile under way let finish: up to 0.1 s) */
 const char *hwvideo_rgb_error(void);
 /* the frame, given out and not released, whose first plane (its Y, as hwvideo_frame_planes gives it) is at

@@ -5,6 +5,14 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel sleeps while the ARMX6's IPU draws** (riscos-reelhwaccel devkit
+  0.2.45, hwvideo 0.8). !Reel carries riscos-reelhwaccel's HWVideoIPU
+  module, which !Run loads on an ARMX6 (quietly not elsewhere): IPU2's
+  interrupt starts each part of a picture, and its poll word wakes Reel
+  when a picture is done, instead of null polls (7,000-14,000 a second)
+  moving it on. Without the module, as before. The log line counts the
+  polls on the word and the wake-ups. reelcore:
+  `reelcore_draw_hw_pollword`.
 - **riscos-reelhwaccel devkit 0.2.44 (hwvideo 0.7.1):** the IPU's tiles
   move on while Reel waits in the VPU's decoder (1080p conversions took
   70-104 ms a picture instead of about 35).

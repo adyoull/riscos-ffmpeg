@@ -119,6 +119,10 @@ int hwvideo_rgb_poll(void)
 }
 void hwvideo_rgb_stop(void) { if (rgb_dest) rgb_stops++; rgb_dest = NULL; }
 const char *hwvideo_rgb_error(void) { return "stand-in"; }
+/* (0.8) HWVideoIPU's word: here, set when the stand-in's conversion is done */
+static uint32_t rgb_word;
+static int rgb_module = 1;
+volatile const uint32_t *hwvideo_rgb_pollword(void) { return rgb_module ? &rgb_word : NULL; }
 #endif
 static int output_hw = -1, vc_is_hevc, hw_live, to_i420_calls, to_half_calls, half_refused;
 static long conv_px, drawn_px;          /* output pixels the block converted; pixels drawn */
@@ -1043,6 +1047,14 @@ int main(int argc, char **argv)
             reelcore_place(v, W, H, 0, &x, &y, &rw, &rh);
             s1 = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS);
             busy1 = reelcore_draw_hw_busy(v);
+            {   /* HWVideoIPU's word while it's under way, none once it's done or without the module */
+                volatile const uint32_t *w1 = reelcore_draw_hw_pollword(v), *w2;
+                rgb_module = 0;
+                w2 = reelcore_draw_hw_pollword(v);
+                rgb_module = 1;
+                CHECK(w1 == &rgb_word && !w2, "IPU: its word %p (want %p), without the module %p", (void *)w1,
+                      (void *)&rgb_word, (void *)w2);
+            }
             s2 = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS);
             p1 = reelcore_draw_hw_poll(v);
             p2 = reelcore_draw_hw_poll(v);
@@ -1068,6 +1080,7 @@ int main(int argc, char **argv)
                    p1, p2, p3, s3, s4);
             CHECK(zero_copy == -1 && out_buffers > 6, "IPU: zero_copy %d (want it not asked: zero copy), out_buffers %d",
                   zero_copy, out_buffers);
+            CHECK(!reelcore_draw_hw_pollword(v), "IPU: a word given with none under way");
             CHECK(s1 == 0 && busy1 && s2 == AVERROR(EBUSY) && p1 == 0 && p2 == 0 && p3 == 1 && !reelcore_draw_hw_busy(v),
                   "IPU: start %d busy %d, again %d, polls %d %d %d", s1, busy1, s2, p1, p2, p3);
             CHECK(rgb_w % 8 == 0 && rgb_h % 2 == 0 && rgb_w > rw - 9 && rgb_w <= rw && rgb_h >= rh - 1 && inside && black,
