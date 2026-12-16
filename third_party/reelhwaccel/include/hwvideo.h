@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.7"
+#define HWVIDEO_VERSION "0.7.1"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -183,7 +183,11 @@ void hwvideo_frame_release(hwvideo_frame *f);
 int hwvideo_frame_to_rgb_start(hwvideo_frame *f, void *dest, int dest_stride, int w, int h, unsigned flags);
 /* 1 done (or none under way), 0 not yet: never waits (it starts the next tile when one is done, so the time
    between calls adds to each tile's: 1080p is 2 x 2 tiles; call it often, e.g. at each Wimp poll with a short
-   poll interval); HWVIDEO_ERROR the hardware stopped answering (the conversion abandoned, IPU2 reset) */
+   poll interval); HWVIDEO_ERROR the hardware stopped answering (the conversion abandoned, IPU2 reset).
+   (0.7.1) hwvideo_send and hwvideo_receive (and the waits inside them) move it on too, so a program waiting in
+   the decoder doesn't stall the tiles; a hang seen there is said at the next poll.
+   On the ARMX6, IPU2 converting slows the VPU (they share the memory): 1080p decoding alone 23 pictures a
+   second, with each picture converted alongside about 15.5, whatever the output size. */
 int hwvideo_rgb_poll(void);
 void hwvideo_rgb_stop(void);                  /* one under way abandoned (the tile under way let finish: up to 0.1 s) */
 const char *hwvideo_rgb_error(void);

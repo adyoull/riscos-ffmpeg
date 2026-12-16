@@ -5,6 +5,9 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **riscos-reelhwaccel devkit 0.2.44 (hwvideo 0.7.1):** the IPU's tiles
+  move on while Reel waits in the VPU's decoder (1080p conversions took
+  70-104 ms a picture instead of about 35).
 - **Reel on the ARMX6: pictures drawn by the IPU** (riscos-reelhwaccel
   devkit 0.2.43, hwvideo 0.7). Where Reel draws straight into the screen
   (nothing over the picture), the i.MX6's IPU2 now converts the VPU's

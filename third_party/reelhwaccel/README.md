@@ -55,6 +55,7 @@ so a program asks for one decoder and needn't know which:
   - **(0.2.36) The close line:** "coda: N runs; the VPU running N cs, idle between runs N cs; no run for want of stream N times, with every picture buffer held N times" says where a decode's time went.
   - **Seeking:** a flush (a seek) ends the sequence and starts again at the next keyframe with its SPS.
   - **(0.2.43, hwvideo 0.7) RGB in hardware:** `hwvideo_frame_to_rgb_start` has IPU2 convert and scale a frame to 32bpp (the desktop's TBGR) into the screen or contiguous memory, while the program carries on; `hwvideo_rgb_poll` at each Wimp poll moves it along (1080p is 2 x 2 tiles). 1080p to 1280x720 in about 30 ms, to 1920x1080 in 44 ms, within 4 of floating point. With h264_reelhw's zero-copy frames, `hwvideo_frame_find(frame->data[0])` gives the hwvideo frame. See hwvideo.h.
+  - **(0.2.44, hwvideo 0.7.1)** the decoder's own calls move a conversion on too, so waiting in `avcodec_receive_frame` doesn't stall it. Decoding 1080p with every picture converted alongside runs at about 15.5 pictures a second on the ARMX6 (23 decoding alone): the two share the memory.
 - **`h264_vchiq` stays** as it is, for programs that ask for the VideoCore by name.
 - **hwvideo on its own:**
   - `hwvideo_probe` and `hwvideo_open` choose the backend.

@@ -14,6 +14,11 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.44, `riscos-reelhwaccel-devkit-0.2.44.tgz` (sha256
+  f2ab96fa7b4009630a504f53fca99eb9350df686b2d311275068117713b10145, dist/r90):
+  hwvideo 0.7.1. hwvideo_send/receive (and the VPU's waits) start IPU2's
+  next tile when one is due, so a conversion moves on while the program
+  waits in the decoder. Patch 0033 unchanged.
 - Devkit 0.2.43, `riscos-reelhwaccel-devkit-0.2.43.tgz` (sha256
   357a9c352d9a3d06c0b349cc6f4f66122f84ddb0ed611ce2b38813b705ae228d, dist/r89):
   hwvideo 0.7, which includes 0.2.42's 0.6.1. On the ARMX6, coda's frames
