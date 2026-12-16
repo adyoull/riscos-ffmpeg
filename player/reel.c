@@ -2356,10 +2356,6 @@ static void ov_hide_and_draw(void)
 static void draw_rects(int w, int *b, int more, int update)
 {
     _kernel_swi_regs r;
-#ifndef REEL_EGL
-    if (direct.stale && more)
-        sprite_draw_frame();            /* (the picture went straight to the screen: not in the sprite) */
-#endif
     while (more) {
         /* b: window, visible box, scroll, clip box */
         int ox = b[1] - b[5], oy = b[4] - b[6];      /* screen position of work area (0,0) */
@@ -2379,6 +2375,9 @@ static void draw_rects(int w, int *b, int more, int update)
             else if (gp.wa && gp.surf != EGL_NO_SURFACE && w == gp.surf_win && S.have_frame)
                 eglPlotSurfaceRISCOS(S.dpy, gp.surf, b);   /* (GPU presentation: its work area surface) */
 #else
+            if (direct.stale)
+                sprite_draw_frame();    /* (the picture went straight to the screen: not in the sprite; only
+                                           when a redraw reaches it, not for the controls beside it) */
             sprite_plot(ox + pic.x0, oy + pic.y1, &c);
 #endif
         }

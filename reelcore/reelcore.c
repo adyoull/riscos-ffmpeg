@@ -258,6 +258,7 @@ struct ReelCore {
     AVFrame *rgb_frame;                /* the picture the IPU is converting (reelcore_draw_hw_start), held */
     int64_t rgb_t0, t_rgb;             /* when it started; total time from start to done (us) */
     unsigned rgb_n, rgb_errors, rgb_refused;
+    int rgb_done;                      /* its result, once rgb_advance has seen it end (1, or < 0) */
     char rgb_said[96];                 /* the last reason logged for the IPU refusing */
     int vc_failed;                     /* ... which failed part way: the ARM's decoder from here on */
     /* the chosen streams themselves: the reader thread's av_read_frame can
@@ -426,6 +427,7 @@ static void sub_file_free(ReelCore *v);
 static void sub_file_feed(ReelCore *v, double pos);
 static void sub_setup(ReelCore *v);
 static void fill(ReelCore *v);
+static void rgb_advance(ReelCore *v);
 static void take_frame(ReelCore *v);
 static void hist_clear(ReelCore *v);
 static void apk_clear(ReelCore *v);
@@ -3886,6 +3888,7 @@ static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
         v->vmore = 0;
     for (;;) {
         int ret;
+        rgb_advance(v);                    /* (the IPU's next tile started, while decoding goes on) */
         if (video && v->qn >= (v->vc || v->hb ? vc_room(v) : QROOM)) {
             v->vmore = 1;
             return 2;
@@ -4275,6 +4278,7 @@ static void demux_ended(ReelCore *v, int ret)
 static void fill(ReelCore *v)
 {
     for (int budget = READ_BUDGET; budget > 0 && !v->eof_demux; budget--) {
+        rgb_advance(v);
         int need_a = v->dev && !v->stalled && queued_audio(v) < v->ahead && v->apk_n == 0;
         int need_v = v->qn < pics_wanted(v) && v->vpk_n == 0;
         int ret, kind;
@@ -4451,6 +4455,7 @@ int reelcore_update(ReelCore *v)
 {
     double now;
 
+    rgb_advance(v);
     if (!v->ready) {                       /* opening (REELCORE_ASYNC) */
         int state = v->net ? net_state(v) : 1;
         if (state < 0) {
@@ -7117,14 +7122,29 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, i
 #endif
 }
 
+/* The IPU's conversion moved on (hwvideo_rgb_poll starts each tile when the
+   last is done): called often while decoding too, not only when the
+   program asks, so the tiles follow one another closely. */
+static void rgb_advance(ReelCore *v)
+{
+#ifdef REELCORE_HWVIDEO
+    if (v->rgb_frame && !v->rgb_done)
+        v->rgb_done = hwvideo_rgb_poll();
+#else
+    (void)v;
+#endif
+}
+
 int reelcore_draw_hw_poll(ReelCore *v)
 {
 #ifdef REELCORE_HWVIDEO
     int r;
     if (!v || !v->rgb_frame)
         return 1;
-    if ((r = hwvideo_rgb_poll()) == 0)
+    rgb_advance(v);
+    if ((r = v->rgb_done) == 0)
         return 0;
+    v->rgb_done = 0;
     av_frame_free(&v->rgb_frame);
     if (r < 0) {
         v->rgb_errors++;
@@ -7162,7 +7182,9 @@ void reelcore_draw_hw_stop(ReelCore *v)
 {
 #ifdef REELCORE_HWVIDEO
     if (v && v->rgb_frame) {
-        hwvideo_rgb_stop();
+        if (!v->rgb_done)
+            hwvideo_rgb_stop();
+        v->rgb_done = 0;
         av_frame_free(&v->rgb_frame);
     }
 #else
