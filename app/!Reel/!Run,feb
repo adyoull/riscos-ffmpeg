@@ -27,7 +27,7 @@ If "<ReelHWAccel$CODAFirmware>"="" Then IfThere Choices:ReelHWAccel.vpu_fw_imx6q
 | ... and its IPU2 draws the pictures: HWVideoIPU (riscos-reelhwaccel) starts
 | each part of a picture from IPU2's interrupt, so Reel can sleep meanwhile.
 | It refuses to load on other machines: quietly ignored there (X).
-X RMEnsure HWVideoIPU 0.01 RMLoad <Reel$Dir>.HWVideoIPU
+X RMEnsure HWVideoIPU 0.02 RMLoad <Reel$Dir>.HWVideoIPU
 | Hardware acceleration: the VideoOverlay module (in !System on RISC OS 5);
 | quiet if it's missing (then the picture is drawn as before)
 RMEnsure VideoOverlay 0.00 IfThere System:Modules.VideoOverlay Then RMLoad System:Modules.VideoOverlay

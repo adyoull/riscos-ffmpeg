@@ -5,6 +5,9 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **HWVideoIPU 0.02** (riscos-reelhwaccel devkit 0.2.46) in !Reel, with
+  ROOL's allocations (the module name and *command, errors &824450-1);
+  !Run asks for 0.02.
 - **Reel sleeps while the ARMX6's IPU draws** (riscos-reelhwaccel devkit
   0.2.45, hwvideo 0.8). !Reel carries riscos-reelhwaccel's HWVideoIPU
   module, which !Run loads on an ARMX6 (quietly not elsewhere): IPU2's
