@@ -5,6 +5,10 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **reelcore.h:** says that with a hardware decoder, reelcore_update()
+  and the calls that open, seek, draw and close belong on the program's
+  own core (core 0), not an MWC worker (riscos-reelhwaccel: the decoders
+  enter SVC mode themselves).
 - **HWVideoIPU 0.02** (riscos-reelhwaccel devkit 0.2.46) in !Reel, with
   ROOL's allocations (the module name and *command, errors &824450-1);
   !Run asks for 0.02.

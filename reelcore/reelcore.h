@@ -317,7 +317,14 @@ void reelcore_set_log(void (*fn)(int level, const char *line), int verbose);
 /* Decodes what is needed and chooses the frame for "now".
    Returns REELCORE_NEW_FRAME, REELCORE_SAME_FRAME, REELCORE_END, or a negative
    AVERROR code. The first call after opening (or seeking) always gives
-   REELCORE_NEW_FRAME once a picture is decoded. */
+   REELCORE_NEW_FRAME once a picture is decoded.
+   With a hardware decoder (the VideoCore's, the HEVC block's, the ARMX6's
+   VPU) call it, and everything else that opens, seeks, draws or closes,
+   on the program's own core (core 0): those decoders enter SVC mode
+   themselves (OS_EnterOS), which on an MWC worker is done by core 0, not
+   the worker, so the worker faults. Their frames are let go here too.
+   reelcore's own threads (the decoders', the HEVC converters) look after
+   their own placing. */
 int reelcore_update(ReelCore *v);
 
 /* After reelcore_update(): how long the caller can sleep (e.g. Wimp_PollIdle)
