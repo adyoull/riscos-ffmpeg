@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.8"
+#define HWVIDEO_VERSION "0.9"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -201,6 +201,26 @@ const char *hwvideo_rgb_error(void);
    FFmpeg's h264_reelhw with zero_copy (its default) gives AVFrames whose data[0] is the frame's own Y, so
    hwvideo_frame_find(avframe->data[0]); keep the AVFrame until hwvideo_rgb_poll says the conversion is done */
 hwvideo_frame *hwvideo_frame_find(const void *plane0);
+
+/* (0.9) the whole picture buffer a frame is in, for a program that has the GPU (or anything else) read it in
+   place, e.g. one EGLImage per buffer: on the ARMX6 (coda's frames) only, else HWVIDEO_UNSUPPORTED.
+   - base is 4 KB aligned and size is whole pages; the pages are physically contiguous from phys and locked (never
+     moved by the OS) for as long as the buffer exists;
+   - the frame's planes are at base + offset[i], stride[i] bytes a line (I420: Y, then U and V at half size);
+   - not cacheable by the ARM unless cached (ReelHWAccel$CODACached): the VPU's writes are in memory when the
+     frame is given;
+   - the buffer outlives the frame (it's reused for later pictures), and even the decoder (kept for the next one),
+     but its memory can be given back and other memory put at the same address: id is different for every
+     allocation, so key anything made over a buffer by (base, id), and remake it when id changes. Hold the frame
+     while anything reads it (the GPU: until its fence has signalled). */
+typedef struct {
+    void *base;
+    uint32_t size, phys, id;
+    int cached;
+    uint32_t offset[3];
+    int stride[3];
+} hwvideo_buffer;
+int hwvideo_frame_buffer(const hwvideo_frame *f, hwvideo_buffer *b);
 /* physically contiguous memory, not cacheable, for hwvideo_frame_to_rgb_start's destination when it isn't the
    screen (a sprite's pixels, say); reading it back is slow (uncached): NULL if none (hwvideo_rgb_error) */
 void *hwvideo_rgb_alloc(size_t size);

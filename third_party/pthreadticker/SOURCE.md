@@ -1,4 +1,4 @@
-# PThreadTicker 0.04 (from UnixLib 5.0.3.12)
+# PThreadTicker 0.04 (from UnixLib 5.0.3.14)
 
 The module UnixLib 5.0.1 and later programs use for their thread timer
 when it is loaded (without it UnixLib runs a copy from the RMA). Every
@@ -6,8 +6,9 @@ program here is linked with UnixLib 5.0.3.1 or later, so each app
 carries the module and loads it from its !Run (a copy merged into !System is used
 first if there is one).
 
-- From `PThreadTicker-0.04.zip` (sha256 a753bd9f…8f26; the module the
-  same as 5.0.3.11's), release v5.0.3.12 of github.com/adyoull/riscos-unixlib, an unofficial fork of
+- From `PThreadTicker-0.04.zip` (sha256 426d4821…ff3e, in
+  riscos-crossdev 1.16; the module the same as 5.0.3.11's and 5.0.3.12's,
+  only the ReadMe's version line changed), release v5.0.3.14 of github.com/adyoull/riscos-unixlib, an unofficial fork of
   GCCSDK's UnixLib (`libunixlib/module/pthticker.s`,
   `docs/THREAD-TICKER.md`). 0.04 only gives its "in use" error the
   number ROOL allocated (&823900; it was 0). 0.03 (UnixLib 5.0.3.1)

@@ -3,8 +3,16 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
-## Not yet released
+## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-19): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.47
 
+- **riscos-crossdev 1.16 (UnixLib 5.0.3.14):** the release is built with
+  it (the mwc test builds used 1.15-mwc1). `tools/check-unixlib.sh`
+  checks its library (sha256 7e38ce19…). PThreadTicker is still 0.04.
+  Multicore's MWC module is optional: with it loaded, decoding threads
+  run on the other cores (Pi 4 and i.MX6); without it, nothing changes.
+- **riscos-reelhwaccel devkit 0.2.47 (hwvideo 0.9):** adds
+  `hwvideo_frame_buffer` (not used yet; for EGLImages over the VPU's
+  pictures); otherwise as 0.2.46.
 - **reelcore.h:** says that with a hardware decoder, reelcore_update()
   and the calls that open, seek, draw and close belong on the program's
   own core (core 0), not an MWC worker (riscos-reelhwaccel: the decoders
