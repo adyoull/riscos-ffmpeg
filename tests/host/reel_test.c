@@ -2031,8 +2031,9 @@ static int fake_ssb(int swi, _kernel_swi_regs *in, _kernel_swi_regs *out, _kerne
     ssb_advance();
     switch (swi) {
     case 0x39:                                                    /* OS_SWINumberFromString */
-        if (!strncmp((char *)(intptr_t)in->r[1], "VideoOverlay_", 13))
-            return 0;                                             /* (the fake VideoOverlay's) */
+        if (!strncmp((char *)(intptr_t)in->r[1], "VideoOverlay_", 13) ||
+            !strncmp((char *)(intptr_t)in->r[1], "MWC_", 4))
+            return 0;                                             /* (the fake VideoOverlay's, MWC's) */
         *e = strncmp((char *)(intptr_t)in->r[1], "SharedSoundBuffer_", 18) &&
              strncmp((char *)(intptr_t)in->r[1], "StreamManager_", 14) ? &unknown : NULL;
         return 1;
@@ -2074,7 +2075,7 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
         if (in->r[0] == 6) { out->r[2] = (intptr_t)calloc(1, in->r[3]); return NULL; }
         if (in->r[0] == 7) { free((void *)(intptr_t)in->r[2]); return NULL; }
         return &err;
-    case 0x5E718:                                                         /* MWC_SetForwardWord */
+    case 0x5B158:                                     /* MWC_SetForwardWord (ROOL's chunk &5B140 + &18) */
         if (no_mwc)
             return &err;
         mwc_word = (volatile int *)(intptr_t)in->r[0];
@@ -2101,6 +2102,7 @@ _kernel_oserror *_kernel_swi(int swi, _kernel_swi_regs *in, _kernel_swi_regs *ou
                                              "DiscardBuffer", "Vet", "SetScale", "SetWindow", "SetPosition",
                                              "RedrawWindow" };
         const char *n = (const char *)(intptr_t)in->r[1];
+        if (!no_mwc && !strcmp(n, "MWC_SetForwardWord")) { out->r[0] = 0x5B158; return NULL; }
         if (ovl_present && !strncmp(n, "VideoOverlay_", 13))
             for (int i = 0; i < 11; i++)
                 if (!strcmp(n + 13, names[i])) { out->r[0] = 0x59CC0 + i; return NULL; }

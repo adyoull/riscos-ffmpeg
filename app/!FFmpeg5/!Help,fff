@@ -222,6 +222,14 @@ is refused with a message; leave the option out to use the CPU (the
 default). Its pictures can differ from the CPU's by 1 in a few colour
 values (the VideoCore's own rounding).
 
+-c:v h264_reelhw takes the same streams on whichever hardware decoder
+the machine has: the Pi's VideoCore, or on an R-Comp ARMX6 the i.MX6's
+video processor (VPU), for example
+  ffmpeg5 -c:v h264_reelhw -i film/mp4 -c:v libx264 out/mkv
+The ARMX6's VPU needs NXP's firmware, which can't be included: run
+!VPUFirmware (in the Reel download) once, which fetches it from NXP
+after you've accepted NXP's licence.
+
 The VideoCore can also encode H.264: -c:v h264_encvchiq after the
 input (h264_vchiq is the decoder), for example
   ffmpeg5 -i film/mkv -c:v h264_encvchiq -b:v 5M -c:a copy out/mp4

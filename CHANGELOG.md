@@ -10,6 +10,14 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   checks its library (sha256 7e38ce19…). PThreadTicker is still 0.04.
   Multicore's MWC module is optional: with it loaded, decoding threads
   run on the other cores (Pi 4 and i.MX6); without it, nothing changes.
+- **Reel finds MWC_SetForwardWord by name.** ROOL allocated MWC's SWI
+  chunk (&5B140, from MWC build 101); Reel had the placeholder &5E718
+  built in, so with MWC 1.01 and later it said "MWC: not loaded" and
+  gave no forward word. reel_test's fake MWC answers only at the new
+  number, found through OS_SWINumberFromString (mutation-checked: the old
+  number fails it).
+- **!FFmpeg5's !Help:** `-c:v h264_reelhw` (the VideoCore or the ARMX6's
+  VPU, with !VPUFirmware).
 - **riscos-reelhwaccel devkit 0.2.47 (hwvideo 0.9):** adds
   `hwvideo_frame_buffer` (not used yet; for EGLImages over the VPU's
   pictures); otherwise as 0.2.46.

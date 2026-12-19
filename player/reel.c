@@ -317,8 +317,18 @@ static _kernel_oserror *swi(int n, _kernel_swi_regs *r) { return _kernel_swi(n, 
 
 /* ---- Multicore (MWC) and the ARMX6's clock --------------------------------- */
 
-#define MWC_SetForwardWord 0x5E718
 #define Portable_Speed2    0x62FCE
+
+/* MWC's SWIs are found by name (its developer guide: don't hard-code the
+   chunk; ROOL allocated &5B140 from build 101, earlier builds used &5E700).
+   0 if MWC isn't loaded. */
+static int mwc_swi(const char *name)
+{
+    _kernel_swi_regs r;
+    r.r[1] = (intptr_t)name;
+    return swi(OS_SWINumberFromString, &r) ? 0 : r.r[0];
+}
+static int mwc_set_forward_word;        /* MWC_SetForwardWord's number, 0 = none */
 
 /* MWC runs a SWI a decoder thread makes on core 0, in Reel's own Wimp turn:
    while Reel waits in Wimp_Poll, the thread waits with it (one waited 4 s
@@ -340,7 +350,8 @@ static void fwd_word_init(void)
     fwd_word = (volatile int *)r.r[2];
     *fwd_word = 0;
     r.r[0] = (intptr_t)fwd_word;
-    if (swi(MWC_SetForwardWord, &r)) {  /* no MWC (or an older one): no poll word */
+    mwc_set_forward_word = mwc_swi("MWC_SetForwardWord");
+    if (!mwc_set_forward_word || swi(mwc_set_forward_word, &r)) {  /* no MWC (or an older one): no poll word */
         r.r[0] = 7;
         r.r[2] = (intptr_t)fwd_word;
         swi(0x1E, &r);
@@ -356,7 +367,7 @@ static void fwd_word_end(void)
     if (!fwd_word)
         return;
     r.r[0] = 0;
-    swi(MWC_SetForwardWord, &r);        /* (none from here) */
+    swi(mwc_set_forward_word, &r);      /* (none from here) */
     r.r[0] = 7;
     r.r[2] = (intptr_t)fwd_word;
     swi(0x1E, &r);
