@@ -14,9 +14,18 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.48, `riscos-reelhwaccel-devkit-0.2.48.tgz` (sha256
+  ab0f04e2d57d8f687d42c1c00c72b59773fc023d2bdca2fd5c80382f03c461d3, dist/r96,
+  release v0.2.48), in riscos26 and Reel 0.1.33: hwvideo 0.10, vcdec 0.4.16,
+  vcenc 0.1.10, hevcdec 0.1.21. The decoders are core 0's, said and checked:
+  with MWC, a call that would touch the hardware from a worker core is
+  refused (EINVAL, "called on an MWC worker core") instead of faulting, and
+  frames released or decoders closed there are given back at the next call
+  on core 0 (MWC_CurrentCore, one SWI a call; nothing without MWC). The API,
+  ABI and patches (0021, 0023, 0027, 0033) unchanged; HWVideoIPU 0.02.
 - Devkit 0.2.47, `riscos-reelhwaccel-devkit-0.2.47.tgz` (sha256
   5a8f11964eb62218263fbd72462e7ce041c7f2b3945d6d3373abf9ec5780189b, dist/r93),
-  in riscos26 and Reel 0.1.33: hwvideo 0.9, `hwvideo_frame_buffer` (a coda
+  release v0.2.47: hwvideo 0.9, `hwvideo_frame_buffer` (a coda
   frame's whole picture buffer, for EGLImages over the decoder's pictures;
   not used yet), additive over 0.8; the libraries rebuilt; HWVideoIPU 0.02
   and patch 0033 unchanged.

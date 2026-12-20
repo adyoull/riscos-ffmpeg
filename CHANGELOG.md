@@ -3,7 +3,7 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
-## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-19): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.47
+## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-19): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.48
 
 - **riscos-crossdev 1.16 (UnixLib 5.0.3.14):** the release is built with
   it (the mwc test builds used 1.15-mwc1). `tools/check-unixlib.sh`
@@ -28,6 +28,12 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   number fails it).
 - **!FFmpeg5's !Help:** `-c:v h264_reelhw` (the VideoCore or the ARMX6's
   VPU, with !VPUFirmware).
+- **riscos-reelhwaccel devkit 0.2.48** (release v0.2.48; hwvideo 0.10,
+  vcdec 0.4.16, hevcdec 0.1.21): with MWC loaded, a hardware decoder
+  called on a worker core refuses (AVERROR(EINVAL), "called on an MWC
+  worker core: the hardware decoders must be called on core 0") instead
+  of faulting, and a frame freed there is given back at the next call on
+  core 0. Without MWC nothing changes. The patches are unchanged.
 - **riscos-reelhwaccel devkit 0.2.47 (hwvideo 0.9):** adds
   `hwvideo_frame_buffer` (not used yet; for EGLImages over the VPU's
   pictures); otherwise as 0.2.46.

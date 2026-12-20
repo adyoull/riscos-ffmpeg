@@ -13,6 +13,23 @@
  * handed out as hwvideo frames (hwvideo_frame_from_hevcdec). Frames of
  * either kind are read the same way.
  *
+ * Core 0 only (0.10). With MWC (RISC OS's multicore support), call hwvideo
+ * from a thread on core 0, never from a worker core: the backends reach the
+ * hardware in SVC mode (OS_EnterOS), which a worker can't enter, so the
+ * access would fault there. Where MWC can say which core a call is on
+ * (MWC_CurrentCore), a call on a worker is refused instead: HWVIDEO_EINVAL
+ * (hwvideo_open_error, hwvideo_error or hwvideo_rgb_error: "... must be
+ * called on core 0"; NULL from hwvideo_rgb_alloc and hwvideo_rgb_pollword).
+ * That's probe, open, send, send_eos, flush, drop_before, skip, receive,
+ * the RGB calls, and an hevcdec frame's done, prepare and conversions
+ * until it's prepared. What gives things back (hwvideo_frame_release,
+ * hwvideo_close, hwvideo_close_all, hwvideo_rgb_stop, hwvideo_rgb_free) is
+ * accepted on a worker and done at hwvideo's next call on core 0 (or its
+ * close_all, at exit), so an FFmpeg frame freed on a worker is fine. A
+ * frame's memory can go to workers: hwvideo_frame_planes, frame_find,
+ * frame_buffer and the conversions of a vcdec, coda or v4l2 frame (or a
+ * prepared hevcdec one) only read memory, and work on any core.
+ *
  * Part of riscos-reelhwaccel. GPL version 2 (see COPYING).
  */
 #ifndef HWVIDEO_H
@@ -21,7 +38,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.9"
+#define HWVIDEO_VERSION "0.10"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0

@@ -24,6 +24,18 @@
  * 1920x1088; 1080p needs gpu_mem=128 or more in CONFIG/TXT (at 64 the
  * decoder stalls without a word), which vcdec_open checks.
  *
+ * Core 0 only (0.4.16). With MWC (RISC OS's multicore support), call vcdec
+ * from a thread on core 0, never from a worker core: it reads the VCHIQ
+ * callback's counts, the decoder's pictures and the cache in SVC mode
+ * (OS_EnterOS), which a worker can't enter, so it would fault there. Where
+ * MWC can say which core a call is on (MWC_CurrentCore), a call on a
+ * worker is refused instead: VCDEC_EINVAL, vcdec_error (or
+ * vcdec_open_error) saying "... must be called on core 0". vcdec_release,
+ * vcdec_close and vcdec_close_all are accepted on a worker and done at
+ * vcdec's next call on core 0 (or its close_all, at exit). The planes of a
+ * picture received into memory of the program's own, or held
+ * (vcdec_receive_hold), are plain memory and can be read on any core.
+ *
  * Part of riscos-reelhwaccel. GPL version 2 (see COPYING).
  */
 #ifndef VCDEC_H
@@ -32,7 +44,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCDEC_VERSION "0.4.15"
+#define VCDEC_VERSION "0.4.16"
 
 /* results */
 #define VCDEC_OK           0

@@ -26,6 +26,11 @@
  * their own, which vcenc puts in front of the keyframe). Limits: 8-bit 4:2:0, up to 1920x1088,
  * even sizes; 1080p needs gpu_mem=128 or more.
  *
+ * Core 0 only (0.1.10), as vcdec (vcdec.h): with MWC, a call on a worker
+ * core is refused (VCENC_EINVAL, "... must be called on core 0") rather
+ * than fault; vcenc_close and vcenc_close_all there are done at vcenc's
+ * next call on core 0 (or its close_all, at exit).
+ *
  * Part of riscos-reelhwaccel. GPL version 2 (see COPYING).
  */
 #ifndef VCENC_H
@@ -34,7 +39,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCENC_VERSION "0.1.9"
+#define VCENC_VERSION "0.1.10"
 
 /* results (as vcdec's) */
 #define VCENC_OK           0

@@ -15,6 +15,17 @@
  *     hevcdec_frame_to_i420(d, f, planes, strides)
  *   hevcdec_close(d);
  *
+ * 0.1.21: core 0 only. With MWC (RISC OS's multicore support), call
+ * hevcdec from a thread on core 0, never from a worker core: it drives the
+ * block and the cache in SVC mode (OS_EnterOS), which a worker can't
+ * enter, so it would fault there. Where MWC can say which core a call is
+ * on (MWC_CurrentCore), a call on a worker is refused instead:
+ * HEVCDEC_ERROR (NULL from hevcdec_frame_new), hevcdec_error (or
+ * hevcdec_open_error) saying "... must be called on core 0"; the decoder
+ * carries on. hevcdec_frame_free, hevcdec_close and hevcdec_close_all are
+ * accepted on a worker and done at hevcdec's next call on core 0 (or its
+ * close_all, at exit). The _only conversions of a prepared frame are for
+ * workers, as before (0.1.18).
  * 0.1.19: stats.phys_low/phys_high (where the block's buffers are).
  * 0.1.18: converting on another thread (MWC's worker cores, say):
  * hevcdec_frame_prepare on the decoder's thread, then the _only
@@ -67,7 +78,7 @@
 #include <stdint.h>
 #include "hevc_ctrls.h"
 
-#define HEVCDEC_VERSION "0.1.20"
+#define HEVCDEC_VERSION "0.1.21"
 
 #define HEVCDEC_OK           0
 #define HEVCDEC_ERROR       -1   /* hevcdec_error says why */

@@ -14,6 +14,19 @@ H.264 on the VideoCore:
 | `include/hwvideo.h`, `lib/libhwvideo.a` | (0.2.33) hwvideo: one interface over the hardware decoders, using the one this machine has. GCCSDK GCC 10, ARMv7, hard float. |
 | `ffmpeg/0004-avcodec-h264_reelhw.patch` | (0.2.33) FFmpeg 5.1.10's `h264_reelhw` decoder on top of hwvideo. Apply after 0001, before or after 0002 and 0003. |
 
+**Core 0 only (0.2.48).** With MWC (RISC OS's multicore support), call
+these libraries from a thread on core 0, never from a worker core. They
+reach the hardware in SVC mode (OS_EnterOS), which a worker can't enter,
+so there it would fault. Where MWC says which core a call is on
+(`MWC_CurrentCore`), a call on a worker is now refused instead, with the
+library's EINVAL (hevcdec: its ERROR) and an error ending "must be called
+on core 0"; the decoder carries on. Giving things back on a worker is
+accepted and done at the library's next call on core 0 (or at exit):
+frames released or freed, decoders and encoders closed, and hwvideo's
+`rgb_stop` and `rgb_free`. So an FFmpeg frame freed on a worker is fine.
+Decoded pictures are plain memory once received, and can go to workers.
+See the notes at the top of each header.
+
 ## hwvideo and h264_reelhw (0.2.33)
 
 `h264_reelhw` decodes H.264 on whichever hardware decoder the machine has,

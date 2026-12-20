@@ -322,7 +322,8 @@ void reelcore_set_log(void (*fn)(int level, const char *line), int verbose);
    VPU) call it, and everything else that opens, seeks, draws or closes,
    on the program's own core (core 0): those decoders enter SVC mode
    themselves (OS_EnterOS), which on an MWC worker is done by core 0, not
-   the worker, so the worker faults. Their frames are let go here too.
+   the worker: riscos-reelhwaccel 0.2.48's refuse there (an error, the
+   message in the log), older ones fault. Their frames are let go here too.
    reelcore's own threads (the decoders', the HEVC converters) look after
    their own placing. */
 int reelcore_update(ReelCore *v);
