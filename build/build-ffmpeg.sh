@@ -106,6 +106,23 @@ if [ ! -f ffbuild/config.mak ] || [ -n "${RECONFIGURE:-}" ]; then
   tail -n +1 "$SRC/ffmpeg-configure.log" | sed -n '1,200p' | grep -E "^(ARCH|big-endian|NEON|runtime|pthreads|External libraries:)" || true
 fi
 
+# a newer riscos-reelhwaccel devkit in third_party without reconfiguring:
+# its headers and libraries put in the stage again (FFmpeg's dependency
+# files then recompile what includes the headers) and the programs
+# relinked (make doesn't know they use the libraries). Only those
+# configure put there.
+if [ -z "${LINUX_ARM_TEST:-}" ]; then
+  RHW=${RHW:-$TOP/third_party/reelhwaccel}
+  for f in include/vcdec.h include/vcenc.h include/hwhevcdec.h include/hevc_ctrls.h include/hwvideo.h \
+           lib/libvcdec.a lib/libhevcdec.a lib/libhwvideo.a; do
+    if [ -f "$STAGE/$f" ] && [ -f "$RHW/$f" ] && ! cmp -s "$RHW/$f" "$STAGE/$f"; then
+      echo "(riscos-reelhwaccel's $f is newer than the stage's: copied, the programs relinked)"
+      cp "$RHW/$f" "$STAGE/$f"
+      rm -f ffmpeg_g ffprobe_g ffplay_g ffmpeg ffprobe ffplay
+    fi
+  done
+fi
+
 for c in NEON VFP ARMV6 FAST_UNALIGNED PTHREADS; do
   printf '%-16s %s\n' "HAVE_$c" "$(grep -E "^#define HAVE_$c " config.h | awk '{print $3}')"
 done
