@@ -180,12 +180,15 @@ cp -r "$TOP/app/!VPUFirmware" "$W"
 python3 "$TOP/tools/mksprites.py" --vpufirmware "$W/!Sprites,ff9"
 ${CROSS}strip -o "$TMP/vpufw.elf" "$STAGE/bin/vpufw"
 "$ELF2AIF" -e "$TMP/vpufw.elf" "$W/vpufw,ff8" >/dev/null
-mkdir -p "$W/docs/source/c" "$W/docs/Licences"
+mkdir -p "$W/docs/source/c" "$W/docs/source/h" "$W/docs/Licences"
 cp "$TOP/vpufw/vpufw.c" "$W/docs/source/c/vpufw,fff"
+cp "$TOP/vpufw/vpufw_wimp.c" "$W/docs/source/c/vpufw_wimp,fff"
+cp "$TOP/vpufw/vpufw.h" "$W/docs/source/h/vpufw,fff"
 cp -r "$D/Licences/." "$W/docs/Licences/"
 cp "$TOP/third_party/bzip2/LICENSE" "$W/docs/Licences/bzip2,fff"
 cat > "$W/docs/source/ReadMe,fff" <<EOF
-VPUFirmware's own source is here (vpufw.c). It is part of riscos-ffmpeg
+VPUFirmware's own source is here (c.vpufw: the steps and the command line;
+c.vpufw_wimp: its desktop window; h.vpufw). It is part of riscos-ffmpeg
 ($V): built by build/build-apps.sh with FFmpeg's libavformat (https, the
 riscos-ffmpeg patches in the FFmpeg package's docs.source) and bzip2 1.0.8's
 library (third_party/bzip2 in the riscos-ffmpeg git repository).

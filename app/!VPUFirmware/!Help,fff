@@ -1,4 +1,4 @@
-VPUFirmware 1.00
+VPUFirmware 1.01
 ================
 
 On an R-Comp ARMX6, Reel and ReelEGL can decode H.264 video on the
@@ -8,16 +8,23 @@ pictures a second rather than 18. The VPU needs NXP's firmware for it
 NXP's licence (LA_OPT_NXP_Software_License). VPUFirmware fetches it from
 NXP for you, once you have read and accepted that licence.
 
-Double-click !VPUFirmware. In its window it:
+Double-click !VPUFirmware. Its window says what it's for, and it:
 
  1. downloads NXP's firmware package (firmware-imx-8.11.bin) from
-    www.nxp.com, over https;
- 2. opens NXP's licence in your text editor. Read it;
- 3. asks whether you accept it. Type yes and press Return to go on;
-    anything else stops, and nothing is installed;
+    www.nxp.com, over https (the window says how far it's got; the
+    desktop carries on meanwhile);
+ 2. opens NXP's licence in your text editor. Read it (Show licence
+    opens it again);
+ 3. waits for you: Accept and install goes on; Decline (or closing the
+    window) stops, and nothing is installed;
  4. checks the firmware is the one Reel was tested with, and installs it
     with NXP's licence in !Boot's Choices, as Choices:ReelHWAccel
     (vpu_fw_imx6q, vpu_fw_imx6d, Licence, SCR, ReadMe).
+
+If anything goes wrong (no network, the disc full, not the firmware
+expected) an error box says what, and nothing is installed. To use it in
+a task window instead (typing yes to accept), run
+<VPUFirmware$Dir>.vpufw --cli.
 
 From then on, Reel and ReelEGL use the VPU for H.264 (Media info says
 "i.MX6 VPU (h264_reelhw)"), and so do ReelHWAccel's own programs, through

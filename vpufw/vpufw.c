@@ -17,9 +17,15 @@
  *      vpu_fw_imx6d), with the licence, SCR.txt and a ReadMe, into
  *      <Choices$Write>.ReelHWAccel, and sets ReelHWAccel$CODAFirmware.
  *
+ * Two front ends over the same steps (vpufw.h): in the desktop (RISC OS,
+ * no arguments) a window of its own, vpufw_wimp.c, with buttons to read
+ * the licence and to accept or decline it; on the command line (--cli,
+ * any other option, and the host tests) the question in the text.
+ *
  * Options (mostly for the tests): --url URL, --bin FILE (no download),
  * --dest DIR, --scrap DIR, --bin-sha HEX, --fw-sha HEX, --yes (accepts
- * without asking: the tests), --no-view (doesn't open the licence).
+ * without asking: the tests), --no-view (doesn't open the licence),
+ * --cli (the command line in a task window).
  *
  * Built with FFmpeg's protocols.c compiled again with vpufw's own short
  * list of protocols (vpufw/libavformat/protocol_list.c: https and what it
@@ -44,6 +50,7 @@
 #include "libavutil/error.h"
 #include "libavutil/mem.h"
 #include "libavutil/sha.h"
+#include "vpufw.h"
 
 #ifdef __riscos__
 #include <kernel.h>
@@ -55,36 +62,51 @@ int __riscosify_control = __RISCOSIFY_NO_PROCESS;   /* every file name is a RISC
 #define SEP "/"
 #endif
 
-#define VERSION "1.00"
 #define NXP_URL "https://www.nxp.com/lgfiles/NMG/MAD/YOCTO/firmware-imx-8.11.bin"
 /* firmware-imx 8.11 as NXP publishes it (meta-digi's recipe), and the
    i.MX6 Quad VPU firmware inside it (as riscos-reelhwaccel tested) */
 #define BIN_SHA "1a7aaab69cd8c48d10ffb0118c938f4b3daf4c7fd86f0342f4d352906f8e0ecb"
 #define FW_SHA  "b5aef13ff5c9ec0b65c742dd2447f4115cd45b3f66d0afa1b3e9de3240eea311"
 
-typedef struct {
-    const char *url, *bin, *dest, *scrap, *bin_sha, *fw_sha;
-    int yes, no_view;
-} Opts;
-
-/* the files wanted from the archive */
-enum { F_LICENCE, F_SCR, F_FW_Q, F_FW_D, F_N };
+/* the files wanted from the archive (F_LICENCE ... in vpufw.h) */
 static const struct { const char *suffix; int top; const char *out; } wanted[F_N] = {
     { "/COPYING", 1, "Licence" },
     { "/SCR.txt", 1, "SCR" },
     { "/firmware/vpu/vpu_fw_imx6q.bin", 0, "vpu_fw_imx6q" },
     { "/firmware/vpu/vpu_fw_imx6d.bin", 0, "vpu_fw_imx6d" },
 };
-typedef struct { uint8_t *data; size_t len; int found; } Member;
+/* ------------------------------------------------------------ telling the user */
 
-static void fail(const char *fmt, ...)
+void (*vpufw_say_hook)(const char *line);
+void (*vpufw_fail_hook)(const char *message);
+
+/* A line of progress: printed, or the desktop's status line */
+void say(const char *fmt, ...)
 {
+    char line[600];
     va_list ap;
     va_start(ap, fmt);
-    fputs("\nvpufw: ", stdout);
-    vprintf(fmt, ap);
+    vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
-    fputs("\nNothing was installed.\n", stdout);
+    if (vpufw_say_hook)
+        vpufw_say_hook(line);
+    else {
+        fputs(line, stdout);
+        fflush(stdout);
+    }
+}
+
+/* Gives up: nothing installed (the desktop reports it in an error box) */
+void fail(const char *fmt, ...)
+{
+    char m[700];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m, sizeof m, fmt, ap);
+    va_end(ap);
+    if (vpufw_fail_hook)
+        vpufw_fail_hook(m);
+    printf("\nvpufw: %s\nNothing was installed.\n", m);
     exit(1);
 }
 
@@ -124,39 +146,73 @@ static int file_sha(const char *path, char hex[65])
 
 /* ------------------------------------------------------------ download */
 
-static void download(const char *url, const char *to)
+/* A download a little at a time, so the desktop keeps going meanwhile */
+void dl_open(Download *d, const char *url, const char *to)
 {
-    AVIOContext *in = NULL;
-    static uint8_t buf[65536];
-    FILE *out;
-    int64_t size, got = 0, said = -1;
-    int r = avio_open2(&in, url, AVIO_FLAG_READ, NULL, NULL);
-    if (r < 0) {
+    int r;
+    memset(d, 0, sizeof *d);
+    d->to = to;
+    if ((r = avio_open2(&d->in, url, AVIO_FLAG_READ, NULL, NULL)) < 0) {
         char e[AV_ERROR_MAX_STRING_SIZE];
         av_strerror(r, e, sizeof e);
         fail("can't open %s: %s.\n(Is the network up, and AcornSSL loaded?)", url, e);
     }
-    if (!(out = fopen(to, "wb")))
+    if (!(d->out = fopen(to, "wb")))
         fail("can't write %s: %s", to, strerror(errno));
-    size = avio_size(in);
-    printf("Downloading %s\n", url);
-    while ((r = avio_read(in, buf, sizeof buf)) > 0) {
-        if (fwrite(buf, 1, r, out) != (size_t)r)
-            fail("can't write %s (is the disc full?)", to);
-        got += r;
-        if (got >> 20 != said) {
-            said = got >> 20;
-            if (size > 0)
-                printf("\r  %d of %d MB", (int)(got >> 20), (int)(size >> 20));
+    d->size = avio_size(d->in);
+}
+
+/* Up to about max bytes more: 1 while there's more to come, 0 done
+   (all of it, checked against the size given) */
+int dl_step(Download *d, int max)
+{
+    static uint8_t buf[65536];
+    int r = 0;
+    for (int done = 0; done < max; done += r) {
+        if ((r = avio_read(d->in, buf, sizeof buf)) <= 0)
+            break;
+        if (fwrite(buf, 1, r, d->out) != (size_t)r)
+            fail("can't write %s (is the disc full?)", d->to);
+        d->got += r;
+    }
+    if (r > 0)
+        return 1;
+    avio_closep(&d->in);
+    if (fclose(d->out) || (r < 0 && r != AVERROR_EOF) || d->got == 0 || (d->size > 0 && d->got != d->size)) {
+        d->out = NULL;
+        fail("the download stopped part way (%lld bytes of %lld)", (long long)d->got, (long long)d->size);
+    }
+    d->out = NULL;
+    return 0;
+}
+
+/* One given up part way (the desktop's window closed): the part removed */
+void dl_abandon(Download *d)
+{
+    avio_closep(&d->in);
+    if (d->out) {
+        fclose(d->out);
+        d->out = NULL;
+        remove(d->to);
+    }
+}
+
+static void download(const char *url, const char *to)
+{
+    Download d;
+    int64_t said = -1;
+    dl_open(&d, url, to);
+    say("Downloading %s\n", url);
+    while (dl_step(&d, 1 << 20)) {
+        if (d.got >> 20 != said) {
+            said = d.got >> 20;
+            if (d.size > 0)
+                say("\r  %d of %d MB", (int)(d.got >> 20), (int)(d.size >> 20));
             else
-                printf("\r  %d MB", (int)(got >> 20));
-            fflush(stdout);
+                say("\r  %d MB", (int)(d.got >> 20));
         }
     }
-    avio_closep(&in);
-    if (fclose(out) || (r < 0 && r != AVERROR_EOF) || got == 0 || (size > 0 && got != size))
-        fail("the download stopped part way (%lld bytes of %lld)", (long long)got, (long long)size);
-    printf("\r  %.1f MB, done\n", got / 1048576.0);
+    say("\r  %.1f MB, done\n", d.got / 1048576.0);
 }
 
 /* ------------------------------------------------------------ the archive */
@@ -351,7 +407,7 @@ static void read_bin(const char *bin, Member m[F_N])
         memset(m, 0, sizeof(Member) * F_N);
         if (!read_tar(&s, m) && m[F_FW_Q].found) {
             stream_close(&s);
-            printf("The archive: %s at byte %ld of the download\n", bz ? "bzip2" : "gzip", at);
+            say("The archive: %s at byte %ld of the download\n", bz ? "bzip2" : "gzip", at);
             free(buf);
             fclose(f);
             return;
@@ -386,21 +442,20 @@ static void set_variable(const char *name, const char *value)
 #ifdef __riscos__
     _swix(OS_SetVarVal, _INR(0, 4), name, value, strlen(value), 0, 0);
 #else
-    printf("(%s set to %s)\n", name, value);
+    say("(%s set to %s)\n", name, value);
 #endif
 }
 
 static int accepted(const Opts *o, const char *licence)
 {
     char line[64];
-    printf("\nThe firmware is NXP's, under NXP's licence (LA_OPT_NXP_Software_License):\n"
-           "  %s\n"
-           "It is shown in your text editor. Read it before you go on.\n\n"
-           "Do you accept NXP's licence? Type yes and press Return to accept it and\n"
-           "install the firmware; anything else stops here: ", licence);
-    fflush(stdout);
+    say("\nThe firmware is NXP's, under NXP's licence (LA_OPT_NXP_Software_License):\n"
+        "  %s\n"
+        "It is shown in your text editor. Read it before you go on.\n\n"
+        "Do you accept NXP's licence? Type yes and press Return to accept it and\n"
+        "install the firmware; anything else stops here: ", licence);
     if (o->yes) {
-        printf("yes (--yes)\n");
+        say("yes (--yes)\n");
         return 1;
     }
     if (!fgets(line, sizeof line, stdin))
@@ -416,94 +471,119 @@ static void make_dir(const char *dir)
         fail("can't make %s: %s", dir, strerror(errno));
 }
 
-int main(int argc, char **argv)
-{
-    Opts o = { NXP_URL, NULL, NULL, NULL, BIN_SHA, FW_SHA, 0, 0 };
-    char dest[1024], scrap[1024], bin[1100], licence[1100], hex[65], fwpath[1100];
-    Member m[F_N];
-    struct AVSHA *sha;
+/* ------------------------------------------------------------ the steps */
 
+/* The options: 0, or 2 for a usage message (*cli: --cli or any option) */
+int vpufw_options(int argc, char **argv, Opts *o, int *cli)
+{
+    *o = (Opts){ NXP_URL, NULL, NULL, NULL, BIN_SHA, FW_SHA, 0, 0 };
+    *cli = argc > 1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
-        if (!strcmp(a, "--yes")) o.yes = 1;
-        else if (!strcmp(a, "--no-view")) o.no_view = 1;
-        else if (v && !strcmp(a, "--url")) o.url = v, i++;
-        else if (v && !strcmp(a, "--bin")) o.bin = v, i++;
-        else if (v && !strcmp(a, "--dest")) o.dest = v, i++;
-        else if (v && !strcmp(a, "--scrap")) o.scrap = v, i++;
-        else if (v && !strcmp(a, "--bin-sha")) o.bin_sha = v, i++;
-        else if (v && !strcmp(a, "--fw-sha")) o.fw_sha = v, i++;
+        if (!strcmp(a, "--yes")) o->yes = 1;
+        else if (!strcmp(a, "--no-view")) o->no_view = 1;
+        else if (!strcmp(a, "--cli")) ;
+        else if (v && !strcmp(a, "--url")) o->url = v, i++;
+        else if (v && !strcmp(a, "--bin")) o->bin = v, i++;
+        else if (v && !strcmp(a, "--dest")) o->dest = v, i++;
+        else if (v && !strcmp(a, "--scrap")) o->scrap = v, i++;
+        else if (v && !strcmp(a, "--bin-sha")) o->bin_sha = v, i++;
+        else if (v && !strcmp(a, "--fw-sha")) o->fw_sha = v, i++;
         else {
-            printf("usage: vpufw [--url URL | --bin FILE] [--dest DIR] [--scrap DIR] [--bin-sha HEX] [--fw-sha HEX]"
-                   " [--yes] [--no-view]\n");
+            printf("usage: vpufw [--cli] [--url URL | --bin FILE] [--dest DIR] [--scrap DIR] [--bin-sha HEX]"
+                   " [--fw-sha HEX] [--yes] [--no-view]\n");
             return 2;
         }
     }
-    printf("VPU firmware %s: NXP's i.MX6 VPU firmware for Reel, ReelEGL and ReelHWAccel (ARMX6)\n\n", VERSION);
-    if (o.dest)
-        snprintf(dest, sizeof dest, "%s", o.dest);
+    return 0;
+}
+
+/* Where things go: Choices:ReelHWAccel (or --dest), the scrap folder, the
+   download in it (or --bin) */
+void vpufw_paths(const Opts *o, Paths *p)
+{
+    if (o->dest)
+        snprintf(p->dest, sizeof p->dest, "%s", o->dest);
     else if (getenv("Choices$Write"))
-        snprintf(dest, sizeof dest, "%s" SEP "ReelHWAccel", getenv("Choices$Write"));
+        snprintf(p->dest, sizeof p->dest, "%s" SEP "ReelHWAccel", getenv("Choices$Write"));
     else
         fail("Choices$Write isn't set (no !Boot?)");
-    snprintf(scrap, sizeof scrap, "%s", o.scrap ? o.scrap : getenv("Wimp$ScrapDir") ? getenv("Wimp$ScrapDir") : ".");
+    snprintf(p->scrap, sizeof p->scrap, "%s",
+             o->scrap ? o->scrap : getenv("Wimp$ScrapDir") ? getenv("Wimp$ScrapDir") : ".");
 #ifdef __riscos__
-    if (!o.scrap)
-        strncat(scrap, ".VPUFirmware", sizeof scrap - strlen(scrap) - 1);
+    if (!o->scrap)
+        strncat(p->scrap, ".VPUFirmware", sizeof p->scrap - strlen(p->scrap) - 1);
 #endif
-    make_dir(scrap);
+    make_dir(p->scrap);
+    if (o->bin)
+        snprintf(p->bin, sizeof p->bin, "%s", o->bin);
+    else
+        snprintf(p->bin, sizeof p->bin, "%s" SEP "firmware-imx", p->scrap);
+    snprintf(p->licence, sizeof p->licence, "%s" SEP "Licence", p->scrap);
+}
 
-    /* 1. the download (or the file given) */
-    if (o.bin)
-        snprintf(bin, sizeof bin, "%s", o.bin);
-    else {
-        /* (one left by a run that stopped at the question: used again) */
-        snprintf(bin, sizeof bin, "%s" SEP "firmware-imx", scrap);
-        if (file_sha(bin, hex) || strcmp(hex, o.bin_sha))
-            download(o.url, bin);
-        else
-            printf("Using the download from before (%s)\n", bin);
-    }
-    if (file_sha(bin, hex))
-        fail("can't read %s", bin);
-    if (strcmp(hex, o.bin_sha))
-        printf("Note: the download isn't the firmware-imx file this was made for (sha256 %s);\n"
-               "the firmware inside it is checked below.\n", hex);
-
-    /* 2. what's in it */
-    read_bin(bin, m);
-    if (!m[F_LICENCE].found)
-        fail("no licence (COPYING) in %s", bin);
-
-    /* 3. the licence, then the question */
-    snprintf(licence, sizeof licence, "%s" SEP "Licence", scrap);
-    write_file(scrap, "Licence", m[F_LICENCE].data, m[F_LICENCE].len, 0xfff);
-#ifdef __riscos__
-    if (!o.no_view) {
-        char cmd[1200];
-        snprintf(cmd, sizeof cmd, "Filer_Run %s", licence);
-        system(cmd);
-    }
-#endif
-    if (!accepted(&o, licence)) {
-        printf("\nNot accepted: nothing was installed. (The download is in %s.)\n", scrap);
+/* 1 if there's nothing to download: --bin, or one left by a run that
+   stopped at the question */
+int vpufw_downloaded(const Opts *o, const Paths *p)
+{
+    char hex[65];
+    if (o->bin)
+        return 1;
+    if (!file_sha(p->bin, hex) && !strcmp(hex, o->bin_sha)) {
+        say("Using the download from before (%s)\n", p->bin);
         return 1;
     }
+    return 0;
+}
 
-    /* 4. checked, then installed with its licence */
-    sha = av_sha_alloc();
+/* What's in the download; the licence written out (and opened in the
+   text editor) for the question */
+void vpufw_unpack(const Opts *o, const Paths *p, Member m[F_N])
+{
+    char hex[65];
+    if (file_sha(p->bin, hex))
+        fail("can't read %s", p->bin);
+    if (strcmp(hex, o->bin_sha))
+        say("Note: the download isn't the firmware-imx file this was made for (sha256 %s);\n"
+            "the firmware inside it is checked below.\n", hex);
+    read_bin(p->bin, m);
+    if (!m[F_LICENCE].found)
+        fail("no licence (COPYING) in %s", p->bin);
+    write_file(p->scrap, "Licence", m[F_LICENCE].data, m[F_LICENCE].len, 0xfff);
+    if (!o->no_view)
+        vpufw_show_licence(p);
+}
+
+void vpufw_show_licence(const Paths *p)
+{
+#ifdef __riscos__
+    char cmd[1200];
+    snprintf(cmd, sizeof cmd, "Filer_Run %s", p->licence);
+    system(cmd);
+#else
+    (void)p;
+#endif
+}
+
+/* Accepted: the firmware checked, then installed with its licence, and
+   ReelHWAccel$CODAFirmware set (its name in fwpath) */
+void vpufw_install(const Opts *o, const Paths *p, Member m[F_N], char fwpath[1100])
+{
+    char hex[65];
+    struct AVSHA *sha = av_sha_alloc();
     if (!sha)
         fail("out of memory");
     sha_hex(m[F_FW_Q].data, m[F_FW_Q].len, sha, hex);
-    if (strcmp(hex, o.fw_sha))
-        fail("vpu_fw_imx6q isn't the firmware this was made for (sha256 %s, not %s)", hex, o.fw_sha);
-    make_dir(dest);
-    write_file(dest, wanted[F_FW_Q].out, m[F_FW_Q].data, m[F_FW_Q].len, 0xffd);
+    av_free(sha);
+    if (strcmp(hex, o->fw_sha))
+        fail("vpu_fw_imx6q isn't the firmware this was made for (sha256 %s, not %s)", hex, o->fw_sha);
+    make_dir(p->dest);
+    write_file(p->dest, wanted[F_FW_Q].out, m[F_FW_Q].data, m[F_FW_Q].len, 0xffd);
     if (m[F_FW_D].found)
-        write_file(dest, wanted[F_FW_D].out, m[F_FW_D].data, m[F_FW_D].len, 0xffd);
-    write_file(dest, wanted[F_LICENCE].out, m[F_LICENCE].data, m[F_LICENCE].len, 0xfff);
+        write_file(p->dest, wanted[F_FW_D].out, m[F_FW_D].data, m[F_FW_D].len, 0xffd);
+    write_file(p->dest, wanted[F_LICENCE].out, m[F_LICENCE].data, m[F_LICENCE].len, 0xfff);
     if (m[F_SCR].found)
-        write_file(dest, wanted[F_SCR].out, m[F_SCR].data, m[F_SCR].len, 0xfff);
+        write_file(p->dest, wanted[F_SCR].out, m[F_SCR].data, m[F_SCR].len, 0xfff);
     {
         char readme[2048];
         int n = snprintf(readme, sizeof readme,
@@ -515,18 +595,57 @@ int main(int argc, char **argv)
                          "vpu_fw_imx6q sha256 %s\n"
                          "Used by riscos-reelhwaccel's coda decoder (Reel, ReelEGL, h264_reelhw)\n"
                          "through ReelHWAccel$CODAFirmware.\n",
-                         o.bin ? o.bin : o.url, VERSION, hex);
-        write_file(dest, "ReadMe", (const uint8_t *)readme, n, 0xfff);
+                         o->bin ? o->bin : o->url, VPUFW_VERSION, hex);
+        write_file(p->dest, "ReadMe", (const uint8_t *)readme, n, 0xfff);
     }
-    snprintf(fwpath, sizeof fwpath, "%s" SEP "%s", dest, wanted[F_FW_Q].out);
+    snprintf(fwpath, 1100, "%s" SEP "%s", p->dest, wanted[F_FW_Q].out);
     set_variable("ReelHWAccel$CODAFirmware", fwpath);
-    if (!o.bin)
-        remove(bin);
-    printf("\nInstalled: %s\n"
-           "Reel and ReelEGL now decode H.264 on the ARMX6's VPU (they find it there\n"
-           "when they start). You can close this window.\n", fwpath);
-    for (int i = 0; i < F_N; i++)
+    if (!o->bin)
+        remove(p->bin);
+}
+
+void vpufw_free(Member m[F_N])
+{
+    for (int i = 0; i < F_N; i++) {
         free(m[i].data);
-    av_free(sha);
+        m[i].data = NULL;
+    }
+}
+
+/* ------------------------------------------------------------ the command line */
+
+static int cli_main(const Opts *o)
+{
+    Paths p;
+    Member m[F_N];
+    char fwpath[1100];
+    say("VPU firmware %s: NXP's i.MX6 VPU firmware for Reel, ReelEGL and ReelHWAccel (ARMX6)\n\n", VPUFW_VERSION);
+    vpufw_paths(o, &p);
+    if (!vpufw_downloaded(o, &p))
+        download(o->url, p.bin);
+    vpufw_unpack(o, &p, m);
+    if (!accepted(o, p.licence)) {
+        say("\nNot accepted: nothing was installed. (The download is in %s.)\n", p.scrap);
+        return 1;
+    }
+    vpufw_install(o, &p, m, fwpath);
+    say("\nInstalled: %s\n"
+        "Reel and ReelEGL now decode H.264 on the ARMX6's VPU (they find it there\n"
+        "when they start). You can close this window.\n", fwpath);
+    vpufw_free(m);
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+    Opts o;
+    int cli;
+    if (vpufw_options(argc, argv, &o, &cli))
+        return 2;
+#ifdef __riscos__
+    if (!cli)
+        return wimp_main(&o);
+#endif
+    (void)cli;
+    return cli_main(&o);
 }

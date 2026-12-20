@@ -63,14 +63,14 @@ $CC -DREEL_EGL -I$DEVKIT/include -o "$STAGE/bin/reelegl" "$TOP/player/reel.c" "$
   "$O/ffegl_notex.o" "$O/ffegl_video.o" "$O/reelcore.o" \
   -rdynamic -Wl,-rpath-link=$STUBS -L$DEVKIT/lib/shared -L$STAGE/lib $FF_STATIC -lEGL -lOSMesa -lMesaGPU -lm
 
-# !VPUFirmware's vpufw (vpufw/vpufw.c): NXP's i.MX6 VPU firmware fetched
-# (FFmpeg's https) and unpacked (bzip2, third_party/bzip2; zlib) once its
-# licence is accepted
+# !VPUFirmware's vpufw (vpufw/vpufw.c, its desktop window vpufw_wimp.c):
+# NXP's i.MX6 VPU firmware fetched (FFmpeg's https) and unpacked (bzip2,
+# third_party/bzip2; zlib) once its licence is accepted
 # (FFmpeg's protocols.c again, with vpufw's list of protocols: https and
 # what it uses, so the rest of FFmpeg isn't linked in)
 BZ2="$TOP/third_party/bzip2"
 $CC -I"$TOP/vpufw" -I"$SRC/ffmpeg-5.1.10" -c "$SRC/ffmpeg-5.1.10/libavformat/protocols.c" -o "$O/vpufw_protocols.o"
-$CC -I"$BZ2" -o "$STAGE/bin/vpufw" "$TOP/vpufw/vpufw.c" "$O/vpufw_protocols.o" "$BZ2/blocksort.c" "$BZ2/bzlib.c" \
+$CC -I"$BZ2" -o "$STAGE/bin/vpufw" "$TOP/vpufw/vpufw.c" "$TOP/vpufw/vpufw_wimp.c" "$O/vpufw_protocols.o" "$BZ2/blocksort.c" "$BZ2/bzlib.c" \
   "$BZ2/compress.c" "$BZ2/crctable.c" "$BZ2/decompress.c" "$BZ2/huffman.c" "$BZ2/randtable.c" -static -L$STAGE/lib \
   -lavformat -lavcodec -lswresample -lavutil -lz -lm
 
