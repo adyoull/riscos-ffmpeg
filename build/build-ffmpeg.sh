@@ -116,7 +116,7 @@ if [ -z "${LINUX_ARM_TEST:-}" ]; then
   for f in include/vcdec.h include/vcenc.h include/hwhevcdec.h include/hevc_ctrls.h include/hwvideo.h \
            lib/libvcdec.a lib/libhevcdec.a lib/libhwvideo.a; do
     if [ -f "$STAGE/$f" ] && [ -f "$RHW/$f" ] && ! cmp -s "$RHW/$f" "$STAGE/$f"; then
-      echo "(riscos-reelhwaccel's $f is newer than the stage's: copied, the programs relinked)"
+      echo "(riscos-reelhwaccel's $f differs from the stage's: copied, the programs relinked)"
       cp "$RHW/$f" "$STAGE/$f"
       rm -f ffmpeg_g ffprobe_g ffplay_g ffmpeg ffprobe ffplay
     fi
