@@ -40,6 +40,10 @@
 #define FFV_HELD 4                      /* pictures drawn whose fences haven't passed yet */
 #define FFV_FOURCC_YU12 0x32315559      /* DRM_FORMAT_YUV420: 'Y' 'U' '1' '2' */
 
+/* riscos-mesa's eglPresentImageRISCOS (20.3.5-32test13): a YUV image shown
+   as the surface's picture, scaled to it, with no GL draw */
+typedef EGLBoolean (EGLAPIENTRYP FFVPresentImage)(EGLDisplay dpy, EGLSurface surface, EGLImageKHR image);
+
 /* an EGLImage over one of the decoder's blocks, as reelcore_hw_yuv described it */
 typedef struct {
     EGLImageKHR img;
@@ -67,6 +71,9 @@ struct FFEGLVideo {
     PFNEGLCREATESYNCKHRPROC create_sync;          /* (NULL: no EGL_KHR_fence_sync, glFinish instead) */
     PFNEGLDESTROYSYNCKHRPROC destroy_sync;
     PFNEGLCLIENTWAITSYNCKHRPROC wait_sync;
+    FFVPresentImage present_image;   /* (NULL: none, the GL draw always) */
+    EGLSurface present_refused;         /* the surface it was last refused for (tried again on another) */
+    void *shown;                        /* the picture last presented: held while redraws may show it again */
     GLuint ext_prog, ext_tex;
     GLint ext_pos, ext_tc;
     FFVImage img[FFV_IMAGES];
@@ -226,6 +233,8 @@ int ffegl_video_use_images(FFEGLVideo *g, void *dpy_)
     }
     if (!g->create_image || !g->destroy_image || !g->target || !(g->ext_prog = link(fs_ext_src)))
         return 0;
+    g->present_image = (FFVPresentImage)eglGetProcAddress("eglPresentImageRISCOS");
+    g->present_refused = EGL_NO_SURFACE;
     g->ext_pos = glGetAttribLocation(g->ext_prog, "pos");
     g->ext_tc = glGetAttribLocation(g->ext_prog, "tc");
     glUseProgram(g->ext_prog);
@@ -259,10 +268,20 @@ static int let_go_oldest(FFEGLVideo *g, int wait)
     return 1;
 }
 
+/* the picture last presented let go (another is shown now, or a GL frame) */
+static void let_go_shown(FFEGLVideo *g)
+{
+    if (g->shown) {
+        reelcore_let_go(g->shown);
+        g->shown = NULL;
+    }
+}
+
 static void forget_images(FFEGLVideo *g)
 {
     while (let_go_oldest(g, 1))
         ;
+    let_go_shown(g);
     for (int i = 0; i < g->nimg; i++)
         g->destroy_image(g->dpy, g->img[i].img);
     g->nimg = 0;
@@ -424,6 +443,22 @@ static int draw_image(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
         g->refused = 1;
         return AVERROR(ENOSYS);
     }
+    /* the picture fills the surface: EGL presents the image itself (the
+       ARMX6's GC320 straight into the screen): no GL draw, no copies */
+    if (g->present_image && !x && !yy && rw == sw && rh == sh) {
+        EGLSurface surf = eglGetCurrentSurface(EGL_DRAW);
+        if (surf != EGL_NO_SURFACE && surf != g->present_refused) {
+            if (g->present_image(g->dpy, surf, img)) {
+                void *held = reelcore_hold(v);   /* (in the screen when it returns; held for redraws) */
+                let_go_shown(g);
+                g->shown = held;
+                g->counts.presents++;
+                return FFEGL_VIDEO_PRESENTED;
+            }
+            g->present_refused = surf;      /* (not here: the GL draw for this surface) */
+            g->counts.present_refusals++;
+        }
+    }
     if (g->nheld == FFV_HELD)                   /* (the GPU behind: wait for the oldest) */
         let_go_oldest(g, 1);
     glActiveTexture(GL_TEXTURE0);
@@ -442,6 +477,7 @@ static int draw_image(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
         } else
             g->nheld++;
     }
+    let_go_shown(g);                            /* (the swap shows this frame now, not the presented one) */
     g->counts.images++;
     return glGetError() == GL_NO_ERROR ? 0 : AVERROR_EXTERNAL;
 }
@@ -499,6 +535,7 @@ int ffegl_video_draw(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
         g->colour = colour;
     }
     draw_quad(g, g->prog, g->loc_pos, g->loc_tc, sw, sh, flags, x, y, rw, rh);
+    let_go_shown(g);
     g->counts.uploads++;
     return glGetError() == GL_NO_ERROR ? 0 : AVERROR_EXTERNAL;
 }

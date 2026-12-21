@@ -96,6 +96,14 @@ void ffegl_video_free(FFEGLVideo *g);
    draw has passed. Anything else is uploaded as above. 1 if it will be
    tried, 0 if this EGL or GL can't (uploads only). Call it once, after
    ffegl_video_new, with the context current. */
+/* Where the picture fills the surface (no bars, nothing drawn over it)
+   and EGL has eglPresentImageRISCOS (riscos-mesa 20.3.5-32test13 and
+   later; the ARMX6's GC320 writes it straight into the screen), the
+   image is presented instead of drawn: ffegl_video_draw then returns
+   FFEGL_VIDEO_PRESENTED, and the program must NOT call eglSwapBuffers for
+   it (that would show the surface's last GL frame). The Wimp's redraws
+   show it again (eglRedrawWindowRISCOS). */
+#define FFEGL_VIDEO_PRESENTED 1
 int ffegl_video_use_images(FFEGLVideo *g, void *dpy);
 /* Every picture still held let go (waiting for the GPU) and the images
    destroyed: call it before reelcore_close of the player drawn (the
@@ -106,6 +114,8 @@ typedef struct FFEGLVideoCounts {
     unsigned images;            /* from the decoder's memory (EGL images) */
     unsigned uploads;           /* uploaded as textures */
     unsigned image_refusals;    /* images EGL refused (then uploads, until another player) */
+    unsigned presents;          /* of the images, presented by EGL (eglPresentImageRISCOS), no GL draw */
+    unsigned present_refusals;  /* presents refused (then drawn with GL on that surface) */
 } FFEGLVideoCounts;
 void ffegl_video_counts(const FFEGLVideo *g, FFEGLVideoCounts *c);
 /* The shader's colour conversion, rgb = mat * (yuv - off), yuv in 0..1,

@@ -45,10 +45,11 @@ static int holds[BLOCKS], max_holds_seen, uploads_drawn, lets_early;
 static ReelCore *the_v;                      /* (a pointer only: never looked into) */
 
 int reelcore_frame_size(const ReelCore *v, int *w, int *h) { (void)v; *w = 1280; *h = 720; return 0; }
+static int place_bars;                       /* the picture placed with bars (not filling the surface) */
 int reelcore_place(const ReelCore *v, int sw, int sh, int flags, int *x, int *y, int *w, int *h)
 {
     (void)v; (void)flags;
-    *x = 0; *y = 0; *w = sw; *h = sh;
+    *x = 0; *y = place_bars; *w = sw; *h = sh - 2 * place_bars;
     return 0;
 }
 int reelcore_hw_yuv(ReelCore *v, ReelCoreHwYuv *y)
@@ -190,12 +191,30 @@ static void pass_fences(int upto)            /* the GPU done with all but the ne
         fsync[i].passed = 1;
 }
 static int with_fences = 1;
+/* eglPresentImageRISCOS: refused on refuse_surf; the picture it showed */
+static int presents, present_calls, with_present;
+static EGLSurface cur_surf = (EGLSurface)0x50, refuse_surf;
+static int presented_block = -1;
+EGLSurface eglGetCurrentSurface(EGLint which) { (void)which; return cur_surf; }
+static EGLBoolean present_image(EGLDisplay d, EGLSurface s, EGLImageKHR img)
+{
+    FakeImage *m = img;
+    (void)d;
+    present_calls++;
+    if (s == refuse_surf || !m || !m->live)
+        return EGL_FALSE;
+    presents++;
+    presented_block = m->block;
+    return EGL_TRUE;
+}
 __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *n)
 {
 #define P(name, fn) if (!strcmp(n, name)) return (__eglMustCastToProperFunctionPointerType)fn
     P("eglCreateImageKHR", create_image);
     P("eglDestroyImageKHR", destroy_image);
     P("glEGLImageTargetTexture2DOES", target);
+    if (with_present)
+        P("eglPresentImageRISCOS", present_image);
     if (with_fences) {
         P("eglCreateSyncKHR", create_sync);
         P("eglDestroySyncKHR", destroy_sync);
@@ -419,6 +438,63 @@ int main(void)
     }
     ffegl_video_free(g);
     printf("  3. without EGL_KHR_fence_sync: glFinish after each draw, then let go\n");
+    /* 7. eglPresentImageRISCOS: the picture filling the surface presented
+       (no GL draw, FFEGL_VIDEO_PRESENTED), held until the next one is shown;
+       with bars, a GL draw; refused on a surface: GL there from then on,
+       tried again on another */
+    with_fences = 1;
+    with_present = 1;
+    egl_ext = "EGL_RISCOS_image_memory_yuv EGL_KHR_fence_sync";
+    g = ffegl_video_new();
+    ffegl_video_use_images(g, (void *)1);
+    ext_prog_id = last_prog;
+    the_v = (ReelCore *)&colour;
+    {
+        int r1, r2, d0 = draws_ext, held1, held2, r3, r4, r5, calls;
+        cur_block = 1;
+        r1 = ffegl_video_draw(g, the_v, 1280, 720, 0);
+        held1 = holds[1];
+        cur_block = 2;
+        r2 = ffegl_video_draw(g, the_v, 1280, 720, 0);
+        held2 = holds[1] * 10 + holds[2];
+        CHECK(r1 == FFEGL_VIDEO_PRESENTED && r2 == FFEGL_VIDEO_PRESENTED && presents == 2 && draws_ext == d0 &&
+              presented_block == 2, "7. presented: %d %d (want %d), %d presents, %d GL draws (want none), block %d",
+              r1, r2, FFEGL_VIDEO_PRESENTED, presents, draws_ext - d0, presented_block);
+        CHECK(held1 == 1 && held2 == 1, "7. held: %d while shown, then %d (want block 1 let go, 2 held: 01)",
+              held1, held2);
+        place_bars = 40;                                 /* (bars: not filling the surface) */
+        cur_block = 3;
+        r3 = ffegl_video_draw(g, the_v, 1280, 720, 0);
+        place_bars = 0;
+        CHECK(r3 == 0 && draws_ext == d0 + 1 && presents == 2 && !holds[2],
+              "7. with bars: %d, %d GL draws, %d presents, block 2 held %d (want a GL draw, the shown one let go)",
+              r3, draws_ext - d0, presents, holds[2]);
+        refuse_surf = cur_surf;                          /* (refused on this surface: GL from then on) */
+        cur_block = 4;
+        calls = present_calls;
+        r4 = ffegl_video_draw(g, the_v, 1280, 720, 0);
+        cur_block = 5;
+        r5 = ffegl_video_draw(g, the_v, 1280, 720, 0);
+        CHECK(r4 == 0 && r5 == 0 && present_calls == calls + 1 && draws_ext == d0 + 3,
+              "7. refused: %d %d, asked %d times (want once), %d GL draws (want 3)", r4, r5, present_calls - calls,
+              draws_ext - d0);
+        cur_surf = (EGLSurface)0x60;                     /* (another surface: tried again) */
+        cur_block = 6;
+        CHECK(ffegl_video_draw(g, the_v, 1280, 720, 0) == FFEGL_VIDEO_PRESENTED && presents == 3,
+              "7. another surface: not presented");
+        ffegl_video_counts(g, &c);
+        CHECK(c.presents == 3 && c.present_refusals == 1, "7. counted %u presents, %u refused (want 3, 1)",
+              c.presents, c.present_refusals);
+    }
+    ffegl_video_free(g);
+    {
+        int held = 0;
+        for (int i = 0; i < BLOCKS; i++)
+            held += holds[i];
+        CHECK(!held, "7. free: %d still held", held);
+    }
+    printf("  7. eglPresentImageRISCOS: presented when the picture fills the surface (held until the next), GL with "
+           "bars or where refused\n");
     printf(bad ? "ffegl_yuv: FAILED\n" : "ffegl_yuv: all passed\n");
     return bad;
 }

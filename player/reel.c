@@ -1509,8 +1509,9 @@ static int gp_surf_make(int w, int h, int full)
     return 0;
 }
 
-/* The current picture drawn into the GPU's surface (not yet shown). 0, or
-   -1 (no picture yet, or gp_fail). */
+/* The current picture drawn into the GPU's surface (not yet shown). 0;
+   FFEGL_VIDEO_PRESENTED (shown already: EGL presented the decoder's
+   picture itself); or -1 (no picture yet, or gp_fail). */
 static int gp_draw(void)
 {
     EGLint w = 0, h = 0;
@@ -1526,7 +1527,20 @@ static int gp_draw(void)
         gp_fail("a picture couldn't be drawn");
         return -1;
     }
-    return 0;
+    return e;                           /* (FFEGL_VIDEO_PRESENTED: shown already, no swap) */
+}
+
+static void gp_swap(void);
+
+/* gp_draw's picture shown: swapped, or presented by EGL itself */
+static void gp_shown(int r)
+{
+    if (r == 0)
+        gp_swap();
+    else if (r == FFEGL_VIDEO_PRESENTED) {
+        S.have_frame = 1;
+        gp.drawn++;
+    }
 }
 
 /* Shows what gp_draw drew; after the first few, checks the GPU itself
@@ -1570,8 +1584,7 @@ static int gp_show(void)
             return 1;
     }
     spw.ready = 0;
-    if (gp_draw() == 0)
-        gp_swap();
+    gp_shown(gp_draw());
     return 0;
 }
 
@@ -1655,9 +1668,11 @@ static void pic_refresh(void)
 #ifdef REEL_EGL
     if (gp.surf != EGL_NO_SURFACE) {
         spw.ready = 0;
-        if (S.v && gp_draw() == 0) {
-            gp_swap();
-            S.ov_pending = 0;
+        if (S.v) {
+            int r = gp_draw();
+            gp_shown(r);
+            if (r >= 0)
+                S.ov_pending = 0;
         }
         if (gp.surf != EGL_NO_SURFACE)
             return;
@@ -5804,7 +5819,9 @@ static void tick(void)
             ffegl_video_counts(gp.vid, &c);
             if (c.images < pc.images || c.uploads < pc.uploads)
                 memset(&pc, 0, sizeof(pc));
-            lg("  GPU: %u pictures from the decoder's memory, %u uploaded, %u images refused", c.images - pc.images,
+            lg("  GPU: %u pictures from the decoder's memory (%u of them presented by EGL, %u presents refused), "
+               "%u uploaded, %u images refused", c.images + c.presents - pc.images - pc.presents,
+               c.presents - pc.presents, c.present_refusals - pc.present_refusals,
                c.uploads - pc.uploads, c.image_refusals - pc.image_refusals);
             pc = c;
         }

@@ -12,6 +12,12 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   a format change's crop differs (a decoder opened at a rounded size got
   no pictures; FFmpeg passes the stream's own size, so it wasn't
   affected). The patches are unchanged.
+- **ReelEGL: pictures that fill the window presented by EGL itself**
+  (riscos-mesa 20.3.5-32test14's `eglPresentImageRISCOS`): on an ARMX6 the
+  GC320 puts the VPU's picture straight into the screen, with no GL draw
+  and no swap. The last picture shown is held for redraws. Pictures with
+  bars, full screen, and anywhere EGL
+  refuses (a refusal sticks for that window) are drawn with GL as before.
 - **ReelEGL: the VPU's pictures read by the GPU where they are** (riscos-mesa
   20.3.5-32test10's `EGL_RISCOS_image_memory_yuv`; EtnaRender 0.26+ with
   its 2D core on; riscos-reelhwaccel's `hwvideo_frame_buffer`). With GPU
