@@ -150,6 +150,17 @@ typedef struct {
 } SubEvent;
 typedef struct { int stream; char *path; } SubTrack;   /* the file's stream, or a file */
 
+/* The GPU's way (RISC3D's YUV present) for pictures up to 720p only: at
+   1080p it took 55-64 ms a picture in Reel on the ARMX6 (21 Dec, EtnaRender
+   0.30), IPU2 31-40 ms, though the GC320's own work is about 10 ms. Until
+   EtnaRender finds where the rest goes, bigger pictures go to IPU2.
+   REELCORE_GPU_MAX (pixels) changes it. */
+#define GPU_MAX_PIXELS (1280L * 720)
+/* A TRGB screen with the GPU refusing (and IPU2, which writes TBGR, left
+   out): the ARM's nearest-pixel way showed it; swscale instead for this
+   long, then the GPU is tried again (hwvideo asks it again every 2 s) */
+#define TRGB_RETRY_US 2000000
+
 struct ReelCore {
     int flags;
     AVFormatContext *fmt;
@@ -261,6 +272,8 @@ struct ReelCore {
     unsigned rgb_n, rgb_refused;
     int rgb_done;                      /* 1 once rgb_advance has seen it on the screen */
     int rgb_way;                       /* the way hwvideo_frame_show took (HWVIDEO_SHOW_*), 0 none yet */
+    long gpu_max;                      /* pictures over this many pixels not by the GPU (REELCORE_GPU_MAX) */
+    int64_t trgb_retry;                /* a TRGB screen: the GPU tried again from here (us) */
     char rgb_said[96];                 /* the last reason logged for refusing, or for a slower way */
     int vc_failed;                     /* ... which failed part way: the ARM's decoder from here on */
     /* the chosen streams themselves: the reader thread's av_read_frame can
@@ -1079,6 +1092,10 @@ static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *co
     snprintf(v->vc_name, sizeof(v->vc_name), "%s (%s)", which ? which : "hardware decoder", name);
     v->vc_vpu = vpu;
     v->vc_rgb = rgb;
+    if (rgb) {
+        const char *e = getenv("REELCORE_GPU_MAX");
+        v->gpu_max = e && *e ? strtol(e, NULL, 10) : GPU_MAX_PIXELS;
+    }
     v->vc_inplace = vpu && (rgb || yuv);
     v->vc = 1;
     v->vc_drop = INT64_MIN;
@@ -7103,8 +7120,6 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int sx, int sy,
         return AVERROR(EBUSY);
     if (!v->vc_rgb)
         return AVERROR(ENOSYS);                /* (not the VPU, or not asked for: nothing to say) */
-    if (bgr)
-        return rgb_refuse(v, "the screen's colours are TRGB (IPU2 writes TBGR)");
     if (reelcore_layers_shown(v))
         return rgb_refuse(v, "something drawn over the picture");
     if (!(hf = hwvideo_frame_find(f->data[0])))
@@ -7128,11 +7143,22 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int sx, int sy,
         how |= HWVIDEO_SHOW_BT709;
     if (f->color_range == AVCOL_RANGE_JPEG)
         how |= HWVIDEO_SHOW_FULL_RANGE;
+    if ((long)f->width * f->height > v->gpu_max)
+        how |= HWVIDEO_SHOW_NO_GPU;
+    if (bgr) {                                 /* (only the GPU writes TRGB) */
+        if (how & HWVIDEO_SHOW_NO_GPU)
+            return rgb_refuse(v, "the screen's colours are TRGB (IPU2 writes TBGR), the picture over 720p for the GPU");
+        if (av_gettime_relative() < v->trgb_retry)
+            return rgb_refuse(v, "the screen's colours are TRGB and the GPU refused lately (IPU2 writes TBGR)");
+        how |= HWVIDEO_SHOW_NO_IPU;
+    }
     rect = (hwvideo_rect){ sx + x8, sy + y, w8, h2, 0, 0 };
     r = hwvideo_frame_show(hf, &rect, 1, w8, h2, how);
     if (r != HWVIDEO_OK)
         return rgb_refuse(v, hwvideo_show_why() && *hwvideo_show_why() ? hwvideo_show_why() : "refused");
     say_way(v, hwvideo_show_way());
+    if (bgr && hwvideo_show_way() == HWVIDEO_SHOW_CPU)
+        v->trgb_retry = av_gettime_relative() + TRGB_RETRY_US;
     if (!(v->rgb_frame = av_frame_clone(f))) {     /* (held until it's on the screen) */
         hwvideo_show_wait(hf, -1);
         return AVERROR(ENOMEM);

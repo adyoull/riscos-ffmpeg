@@ -10,7 +10,11 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   VPU's own picture straight onto the screen, through RISC3D's YUV present,
   when "Use the 2D core for video" is ticked in Configure's RISC3D page;
   otherwise IPU2 does, as before. The log says which way ("pictures shown
-  by gpu" or "ipu2", and why not the GPU).
+  by gpu" or "ipu2", and why not the GPU). Pictures over 720p go to IPU2
+  for now (at 1080p the GPU's way took 55-64 ms a picture in Reel, IPU2's
+  31-40); the REELCORE_GPU_MAX variable (pixels) changes the limit. On a
+  TRGB screen the GPU shows them too (IPU2 can't: swscale as before when
+  the GPU doesn't).
 - **ReelEGL: late presents** (riscos-mesa 20.3.5-32's `EGL_PRESENT_LATE_RISCOS`)
   for the window's surface: each present is waited for at the next, so the
   GPU shows one picture while the next is decoded. `ReelEGL$PresentLate 0`

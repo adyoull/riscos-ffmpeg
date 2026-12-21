@@ -299,8 +299,11 @@ On the ARMX6 the hardware also turns the VPU's pictures into screen
 colours and scales them, straight onto the screen, whenever nothing is
 over the picture: the CPU is free meanwhile. The GPU's 2D core does it
 when "Use the 2D core for video" is ticked in Configure's RISC3D page
-(RISC3D 0.18 or later, with EtnaRender); otherwise the image processor
-(IPU2) does. The HWVideoIPU module inside !Reel (loaded by !Run, and
+(RISC3D 0.18 or later, with EtnaRender), for pictures up to 720p, and
+on TRGB screens too; otherwise the image processor (IPU2) does. (At
+1080p the image processor is quicker for now: *Set REELCORE_GPU_MAX to
+a number of pixels, such as 2073600 for 1080p, to give bigger pictures
+to the GPU.) The HWVideoIPU module inside !Reel (loaded by !Run, and
 only on an ARMX6) lets Reel sleep while the image processor works.
 Subtitles, the stats on the picture, and the Fill or Original picture
 sizes are drawn by the CPU as before. *Set Reel$IPU 0 before starting

@@ -445,9 +445,11 @@ int reelcore_layers_shown(const ReelCore *v);
    the strips beside it black (IPU2's sizes). 0 started: call
    reelcore_draw_hw_poll often until it says it's on the screen, and leave
    that part of the screen alone until then; AVERROR(ENOSYS) not here
-   (another decoder, a copied, deinterlaced or cropped picture, TRGB,
-   something drawn over it, ...): use reelcore_draw_pixels; AVERROR(EBUSY)
-   one under way. */
+   (another decoder, a copied, deinterlaced or cropped picture, something
+   drawn over it, a TRGB screen without the GPU, ...): use
+   reelcore_draw_pixels; AVERROR(EBUSY) one under way. Pictures over 720p
+   aren't given to the GPU (slower than IPU2 at 1080p for now): the
+   REELCORE_GPU_MAX variable (pixels) changes that. */
 int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int sx, int sy, int w, int h, int bgr, int flags);
 /* 1 on the screen (or none under way), 0 not yet (never waits) */
 int reelcore_draw_hw_poll(ReelCore *v);
