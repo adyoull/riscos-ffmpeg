@@ -74,6 +74,9 @@ struct FFEGLVideo {
     FFVPresentImage present_image;   /* (NULL: none, the GL draw always) */
     EGLSurface present_refused;         /* the surface it was last refused for (tried again on another) */
     void *shown;                        /* the picture last presented: held while redraws may show it again */
+    void *replaced;                     /* the one presented before a GL frame: held until the next draw, as
+                                           with late presents (EGL_PRESENT_LATE_RISCOS) it can be read until
+                                           the GL frame's swap returns */
     GLuint ext_prog, ext_tex;
     GLint ext_pos, ext_tc;
     FFVImage img[FFV_IMAGES];
@@ -268,11 +271,27 @@ static int let_go_oldest(FFEGLVideo *g, int wait)
     return 1;
 }
 
-/* the picture last presented let go (another is shown now, or a GL frame) */
+static void let_go(void **held)
+{
+    if (*held) {
+        reelcore_let_go(*held);
+        *held = NULL;
+    }
+}
+
+/* the picture last presented let go: another is presented now (the call
+   returned, so with late presents the last present has too) */
 static void let_go_shown(FFEGLVideo *g)
 {
+    let_go(&g->shown);
+}
+
+/* a GL frame drawn instead: the picture last presented let go at the next
+   draw, after the program's swap (g->replaced is already let go there) */
+static void replace_shown(FFEGLVideo *g)
+{
     if (g->shown) {
-        reelcore_let_go(g->shown);
+        g->replaced = g->shown;
         g->shown = NULL;
     }
 }
@@ -281,7 +300,8 @@ static void forget_images(FFEGLVideo *g)
 {
     while (let_go_oldest(g, 1))
         ;
-    let_go_shown(g);
+    let_go(&g->shown);
+    let_go(&g->replaced);
     for (int i = 0; i < g->nimg; i++)
         g->destroy_image(g->dpy, g->img[i].img);
     g->nimg = 0;
@@ -477,7 +497,7 @@ static int draw_image(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
         } else
             g->nheld++;
     }
-    let_go_shown(g);                            /* (the swap shows this frame now, not the presented one) */
+    replace_shown(g);                           /* (the swap shows this frame now, not the presented one) */
     g->counts.images++;
     return glGetError() == GL_NO_ERROR ? 0 : AVERROR_EXTERNAL;
 }
@@ -488,6 +508,7 @@ int ffegl_video_draw(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
     int cw, ch;
     if (!g || sw < 1 || sh < 1)
         return AVERROR(EINVAL);
+    let_go(&g->replaced);                       /* (the last GL frame's swap has returned) */
     if (g->dpy != EGL_NO_DISPLAY && (ret = draw_image(g, v, sw, sh, flags)) != AVERROR(ENOSYS))
         return ret;
     if (reelcore_frame_size(v, &fw, &fh) < 0 || reelcore_place(v, sw, sh, flags, &x, &y, &rw, &rh) < 0)
@@ -535,7 +556,7 @@ int ffegl_video_draw(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
         g->colour = colour;
     }
     draw_quad(g, g->prog, g->loc_pos, g->loc_tc, sw, sh, flags, x, y, rw, rh);
-    let_go_shown(g);
+    replace_shown(g);
     g->counts.uploads++;
     return glGetError() == GL_NO_ERROR ? 0 : AVERROR_EXTERNAL;
 }

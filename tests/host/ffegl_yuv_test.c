@@ -466,13 +466,14 @@ int main(void)
         cur_block = 3;
         r3 = ffegl_video_draw(g, the_v, 1280, 720, 0);
         place_bars = 0;
-        CHECK(r3 == 0 && draws_ext == d0 + 1 && presents == 2 && !holds[2],
-              "7. with bars: %d, %d GL draws, %d presents, block 2 held %d (want a GL draw, the shown one let go)",
-              r3, draws_ext - d0, presents, holds[2]);
+        CHECK(r3 == 0 && draws_ext == d0 + 1 && presents == 2 && holds[2] == 1,
+              "7. with bars: %d, %d GL draws, %d presents, block 2 held %d (want a GL draw, the presented one still "
+              "held: read until the swap returns with late presents)", r3, draws_ext - d0, presents, holds[2]);
         refuse_surf = cur_surf;                          /* (refused on this surface: GL from then on) */
         cur_block = 4;
         calls = present_calls;
         r4 = ffegl_video_draw(g, the_v, 1280, 720, 0);
+        CHECK(!holds[2], "7. the presented picture still held %d after the next draw (want let go)", holds[2]);
         cur_block = 5;
         r5 = ffegl_video_draw(g, the_v, 1280, 720, 0);
         CHECK(r4 == 0 && r5 == 0 && present_calls == calls + 1 && draws_ext == d0 + 3,
@@ -482,6 +483,10 @@ int main(void)
         cur_block = 6;
         CHECK(ffegl_video_draw(g, the_v, 1280, 720, 0) == FFEGL_VIDEO_PRESENTED && presents == 3,
               "7. another surface: not presented");
+        place_bars = 40;                                 /* (a GL frame last: the presented one held, then */
+        cur_block = 7;                                   /*  let go when the player is freed) */
+        ffegl_video_draw(g, the_v, 1280, 720, 0);
+        place_bars = 0;
         ffegl_video_counts(g, &c);
         CHECK(c.presents == 3 && c.present_refusals == 1, "7. counted %u presents, %u refused (want 3, 1)",
               c.presents, c.present_refusals);
