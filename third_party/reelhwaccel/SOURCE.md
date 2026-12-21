@@ -14,6 +14,13 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.51, `riscos-reelhwaccel-devkit-0.2.51.tgz` (sha256
+  fc44ee797253660a8da70e30a97a5d83cb586f17a9c7a05aead6dc5505bb6953, dist/r101):
+  hwvideo 0.12 (`hwvideo_frame_find` finds the VideoCore's frames too);
+  h264_reelhw (patch 0033, the devkit's `ffmpeg/0004-avcodec-h264_reelhw.patch`)
+  gained `nv12`, 0 by default: NV12 frames where the decoder gives them (the
+  VideoCore), yuv420p elsewhere. vcdec 0.4.18, hevcdec 0.1.22, the other
+  patches and HWVideoIPU unchanged. Reel doesn't ask for NV12 yet.
 - Devkit 0.2.50, `riscos-reelhwaccel-devkit-0.2.50.tgz` (sha256
   9b22541d8131b7d75b9afd9da5276449328a1253c3c7a203a3f4a75b28c7869c, dist/r100):
   hwvideo 0.11 (`HWVIDEO_LAYOUT_NV12` on request on the VideoCore;

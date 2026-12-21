@@ -5,6 +5,10 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **riscos-reelhwaccel devkit 0.2.51** (hwvideo 0.12): h264_reelhw has an
+  `nv12` option (off by default): NV12 frames where the decoder gives them
+  (the Pi's VideoCore), yuv420p elsewhere; each frame's `format` says
+  which. Nothing else changes; Reel doesn't ask for NV12 yet.
 - **riscos-reelhwaccel devkit 0.2.50** (hwvideo 0.11, vcdec 0.4.18,
   hevcdec 0.1.22): the VideoCore gives NV12 on request, and
   `hwvideo_frame_buffer` describes the Pi's frames too (their layout:

@@ -38,7 +38,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.11"
+#define HWVIDEO_VERSION "0.12"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -217,10 +217,11 @@ int hwvideo_rgb_poll(void);
 volatile const uint32_t *hwvideo_rgb_pollword(void);
 void hwvideo_rgb_stop(void);                  /* one under way abandoned (the tile under way let finish: up to 0.1 s) */
 const char *hwvideo_rgb_error(void);
-/* the frame, given out and not released, whose first plane (its Y, as hwvideo_frame_planes gives it) is at
-   plane0, if hwvideo_frame_to_rgb_start could take it: NULL otherwise. For a program that has only the planes:
-   FFmpeg's h264_reelhw with zero_copy (its default) gives AVFrames whose data[0] is the frame's own Y, so
-   hwvideo_frame_find(avframe->data[0]); keep the AVFrame until hwvideo_rgb_poll says the conversion is done */
+/* the frame, given out and not released, whose first plane (its Y) is at plane0: NULL if none. (0.7) The ARMX6's
+   frames, for hwvideo_frame_to_rgb_start; (0.11) the VideoCore's too, for hwvideo_frame_buffer. For a program that
+   has only the planes: FFmpeg's h264_reelhw with zero_copy (its default) gives AVFrames whose data[0] is the frame's
+   own Y, so hwvideo_frame_find(avframe->data[0]); keep the AVFrame while anything uses the frame (until
+   hwvideo_rgb_poll says a conversion is done, or the GPU's fence has passed) */
 hwvideo_frame *hwvideo_frame_find(const void *plane0);
 
 /* (0.9) the whole picture buffer a frame is in, for a program that has the GPU (or anything else) read it in

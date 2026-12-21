@@ -45,6 +45,7 @@ so a program asks for one decoder and needn't know which:
   - `backend`: `vcdec`, `coda` or (0.2.42) `v4l2`; empty means this machine's. The system variable `ReelHWAccel$Backend` does the same for any program.
   - `zero_copy`: default on.
   - `out_buffers`.
+  - (0.2.51) `nv12`: 0 by default. When 1, frames come out as `AV_PIX_FMT_NV12` (`data[0]` Y, `data[1]` the interleaved UV) where the decoder gives NV12 (the VideoCore: for GPUs that read NV12, such as the Pi 4's TFU), and as `yuv420p` where it doesn't (the ARMX6's VPU). Each frame's `format` says which. With `zero_copy` the planes are the decoder's own buffer, and `hwvideo_frame_find(data[0])` finds the frame for `hwvideo_frame_buffer`.
   - `drop_before`: an int64 pts in the packets' time base. Pictures before it are decoded but not output; a flush forgets it until it's given again.
 - **The log** (`-v verbose`) says which decoder is used ("H.264 on vcdec (hwvideo 0.3)"), or why none could be ("No hardware H.264 decoder: vcdec: no VCHIQ module (not a Pi); coda: ReelHWAccel$CODAFirmware isn't set (NXP's vpu_fw_imx6q, on an ARMX6)").
 - **The ARMX6 (devkit 0.2.34, hwvideo 0.2):**
