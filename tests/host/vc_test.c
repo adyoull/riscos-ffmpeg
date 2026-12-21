@@ -126,7 +126,7 @@ volatile const uint32_t *hwvideo_rgb_pollword(void) { return rgb_module ? &rgb_w
 /* (0.9) a frame's whole block: here "the block" is all of memory from 0
    (so the offsets are the planes' addresses), with the id the test sets */
 static unsigned fake_buf_id = 7;
-static int fake_buf_fail;
+static int fake_buf_fail, fake_buf_layout = HWVIDEO_LAYOUT_I420;
 int hwvideo_frame_buffer(const hwvideo_frame *f, hwvideo_buffer *b)
 {
     if (fake_buf_fail || f != (const hwvideo_frame *)&rgb_frame_token)
@@ -135,6 +135,7 @@ int hwvideo_frame_buffer(const hwvideo_frame *f, hwvideo_buffer *b)
     b->base = NULL;
     b->size = 0xFFFFF000u;
     b->id = fake_buf_id;
+    b->layout = fake_buf_layout;
     return HWVIDEO_OK;
 }
 #endif
@@ -1182,8 +1183,12 @@ int main(int argc, char **argv)
                 fake_buf_fail = 1;
                 rf = reelcore_hw_yuv(v, &y);
                 fake_buf_fail = 0;
+                fake_buf_layout = HWVIDEO_LAYOUT_NV12;        /* (not described yet: refused) */
+                if (reelcore_hw_yuv(v, &y) != AVERROR(ENOSYS))
+                    rf = 0;
+                fake_buf_layout = HWVIDEO_LAYOUT_I420;
                 CHECK(rp == AVERROR(ENOSYS) && rf == AVERROR(ENOSYS) && reelcore_hw_yuv(v, &y) == 0,
-                      "GPU in place: with the panel %d, a block not described %d (want ENOSYS), then %d",
+                      "GPU in place: with the panel %d, a block not described or NV12 %d (want ENOSYS), then %d",
                       rp, rf, reelcore_hw_yuv(v, &y));
             }
             if (v)

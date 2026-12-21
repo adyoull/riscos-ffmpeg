@@ -5,4 +5,4 @@
 # (ci/riscos-deps-hook.sh moves those with these lines).
 riscos-crossdev v1.16
 riscos-mesa v20.3.5-26
-riscos-reelhwaccel v0.2.48
+riscos-reelhwaccel v0.2.50

@@ -7229,7 +7229,8 @@ int reelcore_hw_yuv(ReelCore *v, ReelCoreHwYuv *y)
     if (!v || !(f = cur_frame(v)))
         return AVERROR(EAGAIN);
     if (!v->vc_inplace || reelcore_layers_shown(v) || f->format != AV_PIX_FMT_YUV420P ||
-        !(hf = hwvideo_frame_find(f->data[0])) || hwvideo_frame_buffer(hf, &b) != HWVIDEO_OK)
+        !(hf = hwvideo_frame_find(f->data[0])) || hwvideo_frame_buffer(hf, &b) != HWVIDEO_OK ||
+        b.layout != HWVIDEO_LAYOUT_I420)      /* (NV12 and the HEVC block's SAND: not described yet) */
         return AVERROR(ENOSYS);
     for (int i = 0; i < 3; i++) {                /* (cropping moves the planes' starts: from data[], not b's) */
         uintptr_t at = (uintptr_t)f->data[i] - (uintptr_t)b.base;

@@ -78,7 +78,7 @@
 #include <stdint.h>
 #include "hevc_ctrls.h"
 
-#define HEVCDEC_VERSION "0.1.21"
+#define HEVCDEC_VERSION "0.1.22"
 
 #define HEVCDEC_OK           0
 #define HEVCDEC_ERROR       -1   /* hevcdec_error says why */
@@ -283,6 +283,27 @@ int hevcdec_convert_benchmark(hevcdec *d, const hevcdec_frame *f, void *const pl
    HEVCDEC_UNSUPPORTED with the block (its frames aren't Linux's);
    HEVCDEC_ERROR (hevcdec_error). */
 int hevcdec_frame_export(hevcdec *d, const hevcdec_frame *f, hevcdec_export *e);
+
+/* (0.1.22) Where a frame's buffer is, for a program that hands it to other
+   hardware (a GPU's import; native RISC OS only: under RISC OS on Linux,
+   HEVCDEC_UNSUPPORTED, see hevcdec_frame_export). The whole buffer: base page
+   aligned, size whole pages, physically contiguous from phys and page-locked
+   (a Physical Memory Pool), user readable; cacheable unless the config said
+   not (the block writes it; the ARM never does). The layout is SAND, as
+   Linux's V4L2_PIX_FMT_NV12_COL128 (8-bit) or NV12_10_COL128 (10-bit, three
+   samples a word): 128-byte wide columns col_stride bytes apart (the column
+   height x 128); in each column the Y rows, then from c_off bytes into it the
+   interleaved UV rows at half height. A frame's buffer is its own while the
+   frame exists; id is different for every frame made. Any thread: it reads
+   only the frame. HEVCDEC_OK, or HEVCDEC_UNSUPPORTED. */
+typedef struct {
+    void *base;
+    uint32_t size, phys, id;
+    int cached;
+    uint32_t col_stride, c_off;
+    int ten;                    /* 10-bit (SAND30) */
+} hevcdec_buffer;
+int hevcdec_frame_buffer(const hevcdec_frame *f, hevcdec_buffer *b);
 
 const char *hevcdec_error(const hevcdec *d);
 void hevcdec_get_stats(const hevcdec *d, hevcdec_stats *s);

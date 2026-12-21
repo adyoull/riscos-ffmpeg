@@ -14,6 +14,15 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.50, `riscos-reelhwaccel-devkit-0.2.50.tgz` (sha256
+  9b22541d8131b7d75b9afd9da5276449328a1253c3c7a203a3f4a75b28c7869c, dist/r100):
+  hwvideo 0.11 (`HWVIDEO_LAYOUT_NV12` on request on the VideoCore;
+  `hwvideo_frame_buffer` for the Pi's vcdec and hevcdec frames too, with
+  their layout and window: `hwvideo_buffer` and `hwvideo_config` grew),
+  vcdec 0.4.18 (the port set again when a format change's crop differs:
+  a decoder opened at a rounded size, 1920x1088, got no pictures),
+  hevcdec 0.1.22. The patches and HWVideoIPU unchanged. reelcore takes
+  only I420 buffers for a GPU (`reelcore_hw_yuv`).
 - Devkit 0.2.48, `riscos-reelhwaccel-devkit-0.2.48.tgz` (sha256
   ab0f04e2d57d8f687d42c1c00c72b59773fc023d2bdca2fd5c80382f03c461d3, dist/r96,
   release v0.2.48), in riscos26 and Reel 0.1.33: hwvideo 0.10, vcdec 0.4.16,

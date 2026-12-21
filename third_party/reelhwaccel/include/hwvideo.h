@@ -38,7 +38,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.10"
+#define HWVIDEO_VERSION "0.11"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -74,6 +74,7 @@
 #define HWVIDEO_FEAT_10BIT        (1u << 5)   /* 10-bit streams */
 #define HWVIDEO_FEAT_DIRECT       (1u << 6)   /* frames left where the decoder wrote them (no copy) */
 #define HWVIDEO_FEAT_RGB          (1u << 7)   /* (0.7) hwvideo_frame_to_rgb_start: in hardware (the ARMX6's IPU2) */
+#define HWVIDEO_FEAT_NV12         (1u << 8)   /* (0.11) NV12 frames on request (config.layout): vcdec */
 
 /* frame layouts (hwvideo_frame_info.layout): for programs that read
    frames themselves; the conversions work for all of them */
@@ -101,6 +102,9 @@ typedef struct {
     int out_buffers;            /* stream decoders: frames a program may hold at once (0: the backend's default) */
     void (*log)(void *handle, const char *text);   /* optional */
     void *log_handle;
+    int layout;                 /* (0.11) 0: the backend's own frames; HWVIDEO_LAYOUT_NV12: NV12 frames where the backend
+                                   can (HWVIDEO_FEAT_NV12: vcdec, for GPUs that read NV12, e.g. the Pi 4's TFU), else its own.
+                                   The frame's info.layout says which it got (rebuild against this header: the struct grew) */
 } hwvideo_config;
 
 typedef struct {
@@ -220,12 +224,21 @@ const char *hwvideo_rgb_error(void);
 hwvideo_frame *hwvideo_frame_find(const void *plane0);
 
 /* (0.9) the whole picture buffer a frame is in, for a program that has the GPU (or anything else) read it in
-   place, e.g. one EGLImage per buffer: on the ARMX6 (coda's frames) only, else HWVIDEO_UNSUPPORTED.
+   place, e.g. one EGLImage per buffer. (0.11) The ARMX6's frames (coda), the VideoCore's (vcdec: held frames in
+   its pools) and the Pi 4 HEVC block's (hevcdec, native RISC OS); anything else HWVIDEO_UNSUPPORTED.
    - base is 4 KB aligned and size is whole pages; the pages are physically contiguous from phys and locked (never
      moved by the OS) for as long as the buffer exists;
-   - the frame's planes are at base + offset[i], stride[i] bytes a line (I420: Y, then U and V at half size);
-   - not cacheable by the ARM unless cached (ReelHWAccel$CODACached): the VPU's writes are in memory when the
-     frame is given;
+   - layout (0.11) is the frame's (info.layout):
+     - I420: the planes at base + offset[i], stride[i] bytes a line (Y, then U and V at half size);
+     - NV12: Y at offset[0], the UV rows (U and V interleaved, half height) at offset[1], stride[1] a row;
+       offset[2] and stride[2] 0;
+     - SAND128 / SAND30 (hevcdec): 128-byte wide columns stride[0] bytes apart (the column height x 128); in each
+       column the Y rows, then from offset[1] bytes into it the UV rows (Linux's NV12_COL128 / NV12_10_COL128);
+       offset[0] 0, stride[1] = stride[0]; the visible picture starts at (x, y) in it;
+     x and y are 0 except for SAND frames given a window;
+   - the hardware writes the buffer and the ARM never does: cached says whether the ARM's view is cacheable
+     (coda: ReelHWAccel$CODACached; vcdec: unless VCDEC_OUT_UNCACHED; hevcdec: by default), so an import needs
+     no cache cleaning either way;
    - the buffer outlives the frame (it's reused for later pictures), and even the decoder (kept for the next one),
      but its memory can be given back and other memory put at the same address: id is different for every
      allocation, so key anything made over a buffer by (base, id), and remake it when id changes. Hold the frame
@@ -236,6 +249,7 @@ typedef struct {
     int cached;
     uint32_t offset[3];
     int stride[3];
+    int layout, x, y;           /* (0.11; rebuild against this header: the struct grew) */
 } hwvideo_buffer;
 int hwvideo_frame_buffer(const hwvideo_frame *f, hwvideo_buffer *b);
 /* physically contiguous memory, not cacheable, for hwvideo_frame_to_rgb_start's destination when it isn't the

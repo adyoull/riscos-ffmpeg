@@ -5,6 +5,13 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **riscos-reelhwaccel devkit 0.2.50** (hwvideo 0.11, vcdec 0.4.18,
+  hevcdec 0.1.22): the VideoCore gives NV12 on request, and
+  `hwvideo_frame_buffer` describes the Pi's frames too (their layout:
+  reelcore takes I420 only for now). vcdec sets its output port again when
+  a format change's crop differs (a decoder opened at a rounded size got
+  no pictures; FFmpeg passes the stream's own size, so it wasn't
+  affected). The patches are unchanged.
 - **ReelEGL: the VPU's pictures read by the GPU where they are** (riscos-mesa
   20.3.5-32test10's `EGL_RISCOS_image_memory_yuv`; EtnaRender 0.26+ with
   its 2D core on; riscos-reelhwaccel's `hwvideo_frame_buffer`). With GPU
