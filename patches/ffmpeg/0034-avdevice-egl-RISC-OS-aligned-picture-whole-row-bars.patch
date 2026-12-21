@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <andrewyoull86@gmail.com>
+Date: Mon, 21 Dec 2026 22:00:00 +0000
+Subject: [PATCH] avdevice/egl (RISC OS): the picture's rows 16-byte aligned;
+ bars above and below cleared in one memset
+
+The picture's left edge is put on a multiple of 4 pixels (at most 3 pixels
+off centre), so each row swscale writes starts 16-byte aligned (the surface's
+pitch is). A bar that is whole rows of the surface (above or below the
+picture) is cleared with one memset instead of one a row.
+
+---
+ libavdevice/riscos_egl.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/libavdevice/riscos_egl.c b/libavdevice/riscos_egl.c
+--- a/libavdevice/riscos_egl.c
++++ b/libavdevice/riscos_egl.c
+@@ -376,14 +376,18 @@
+     }
+     *w = FFMAX(*w, 1);
+     *h = FFMAX(*h, 1);
+-    *x = (sw - *w) / 2;
++    *x = ((sw - *w) / 2) & ~3;   /* (in 4s: the rows start 16-byte aligned for swscale's NEON stores) */
+     *y = (sh - *h) / 2;
+ }
+ 
+ static void fill_black(uint8_t *p, int pitch, int x, int y, int w, int h)
+ {
++    if (!x && w * 4 == pitch) {         /* whole rows (a bar above or below): one memset */
++        memset(p + (size_t)y * pitch, 0, (size_t)h * pitch);
++        return;
++    }
+     for (int j = 0; j < h; j++)
+-        memset(p + (y + j) * pitch + x * 4, 0, w * 4);
++        memset(p + (size_t)(y + j) * pitch + x * 4, 0, w * 4);
+ }
+ 
+ static int egl_write_packet(AVFormatContext *s, AVPacket *pkt)
+-- 
+2.43.0
+

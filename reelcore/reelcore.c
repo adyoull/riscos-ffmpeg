@@ -7084,18 +7084,18 @@ static int rgb_refuse(ReelCore *v, const char *why)
 }
 
 /* the way hwvideo_frame_show took logged when it changes, with why a
-   better one wasn't used */
-static void say_way(ReelCore *v, int way)
+   better one wasn't used (ours, when we left the GPU out) */
+static void say_way(ReelCore *v, int way, const char *ours)
 {
 #ifdef REELCORE_HWVIDEO
     if (way != v->rgb_way) {
-        const char *why = hwvideo_show_why();
+        const char *why = ours ? ours : hwvideo_show_why();
         av_log(NULL, AV_LOG_INFO, "reelcore: pictures shown by %s%s%s\n", hwvideo_show_way_name(way),
                why && *why ? ": " : "", why ? why : "");
         v->rgb_way = way;
     }
 #else
-    (void)v; (void)way;
+    (void)v; (void)way; (void)ours;
 #endif
 }
 
@@ -7156,7 +7156,8 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int sx, int sy,
     r = hwvideo_frame_show(hf, &rect, 1, w8, h2, how);
     if (r != HWVIDEO_OK)
         return rgb_refuse(v, hwvideo_show_why() && *hwvideo_show_why() ? hwvideo_show_why() : "refused");
-    say_way(v, hwvideo_show_way());
+    say_way(v, hwvideo_show_way(),
+            how & HWVIDEO_SHOW_NO_GPU ? "not the GPU for pictures over 720p (REELCORE_GPU_MAX)" : NULL);
     if (bgr && hwvideo_show_way() == HWVIDEO_SHOW_CPU)
         v->trgb_retry = av_gettime_relative() + TRGB_RETRY_US;
     if (!(v->rgb_frame = av_frame_clone(f))) {     /* (held until it's on the screen) */

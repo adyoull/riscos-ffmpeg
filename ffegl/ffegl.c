@@ -200,8 +200,9 @@ static int texture_image_bind(FFEGLTex *t, int fw, int fh, unsigned int tex)
 
     texture_image_free(t, 1);
     /* header at +4 so the pixels (at +48) are 16-byte aligned */
-    if (!(t->spr_mem = av_mallocz(4 + SPRITE_HDR + bytes)))
+    if (!(t->spr_mem = av_malloc(4 + SPRITE_HDR + bytes)))   /* (the pixels are all written before use) */
         return AVERROR(ENOMEM);
+    memset(t->spr_mem, 0, 4 + SPRITE_HDR);
     t->img_bgr = context_bgr(t->img_dpy);
     spr = (int *)(t->spr_mem + 4);
     spr[0] = SPRITE_HDR + (int)bytes;           /* offset to the next sprite */

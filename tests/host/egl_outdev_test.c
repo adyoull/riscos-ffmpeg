@@ -116,7 +116,7 @@ static void check_picture(AVFrame *f, enum AVPixelFormat fmt, const char *what)
     /* the rectangle riscos_egl.c should use (square pixels) */
     h = sh; w = (int)av_rescale(sh, f->width, f->height) & ~1;
     if (w > sw) { w = sw; h = (int)av_rescale(sw, f->height, f->width) & ~1; }
-    x = (sw - w) / 2; y = (sh - h) / 2;
+    x = ((sw - w) / 2) & ~3; y = (sh - h) / 2;   /* (x in 4s: the picture's rows 16-byte aligned) */
     want = malloc(w * h * 4);
     c = sws_getContext(f->width, f->height, f->format, w, h, fmt,
                        (w == f->width && h == f->height) ? SWS_POINT : SWS_FAST_BILINEAR,

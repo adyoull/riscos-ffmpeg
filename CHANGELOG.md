@@ -15,6 +15,11 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   31-40); the REELCORE_GPU_MAX variable (pixels) changes the limit. On a
   TRGB screen the GPU shows them too (IPU2 can't: swscale as before when
   the GPU doesn't).
+- **`-f egl` (FFmpeg's EGL output device):** the picture's rows start
+  16-byte aligned (its left edge on a multiple of 4 pixels, at most 3 off
+  centre), and bars above and below are cleared with one memset. ffegl's
+  EGLImage sprite zeroes only its header, not the 8 MB of pixels swscale
+  writes anyway (1080p).
 - **ReelEGL: late presents** (riscos-mesa 20.3.5-32's `EGL_PRESENT_LATE_RISCOS`)
   for the window's surface: each present is waited for at the next, so the
   GPU shows one picture while the next is decoded. `ReelEGL$PresentLate 0`
