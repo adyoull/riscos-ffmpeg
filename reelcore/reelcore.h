@@ -304,9 +304,10 @@ typedef struct ReelCoreStats {
     unsigned hb_left_for_converters;  /* due pictures left a moment for the workers to finish */
     unsigned hb_fed_while_left;       /* ... video packets given to the decoder meanwhile */
     unsigned clock_holds;             /* no sound, the stream with nothing more yet: times the timer was held */
-    unsigned hw_rgb;                  /* pictures converted by the IPU (reelcore_draw_hw_start) */
-    double hw_rgb_time;               /* ... seconds from start to done, in all (not the CPU's) */
-    unsigned hw_rgb_errors, hw_rgb_refused;   /* the IPU stopped answering; refused (drawn by swscale) */
+    unsigned hw_rgb;                  /* pictures shown by hwvideo (reelcore_draw_hw_start) */
+    double hw_rgb_time;               /* ... seconds from start to on the screen, in all (not the CPU's) */
+    unsigned hw_rgb_refused;          /* refused (drawn by swscale) */
+    int hw_way;                       /* the way hwvideo_frame_show last took: REELCORE_HW_WAY_* */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 
@@ -433,29 +434,37 @@ int reelcore_draw_pixels(ReelCore *v, void *pixels, int pitch, int w, int h,
    slow from screen memory. */
 int reelcore_layers_shown(const ReelCore *v);
 
-/* The current picture converted to 32bpp and scaled in hardware (the
-   ARMX6's IPU2; opened with REELCORE_HW_RGB), as reelcore_draw_pixels
-   would place it in w x h at pixels (with REELCORE_NO_BORDERS: the bars
-   left alone), while the program does something else. pixels: physically
-   contiguous memory, such as the screen; the picture is made a few pixels
-   narrower to a multiple of 8 (shorter to even), centred, the strips beside
-   it black. 0 started: call reelcore_draw_hw_poll often (it starts each
-   tile) until it says done, and leave the memory alone until then;
-   AVERROR(ENOSYS) not here (another decoder, a copied, deinterlaced or
-   cropped picture, TRGB, something drawn over it, ...): use
-   reelcore_draw_pixels; AVERROR(EBUSY) one under way. */
-int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, int bgr, int flags);
-/* 1 done (or none under way), 0 not yet (never waits), AVERROR_EXTERNAL the
-   IPU stopped answering (abandoned: draw that picture with reelcore_draw_pixels) */
+/* The current picture shown on the screen by riscos-reelhwaccel's
+   hwvideo_frame_show (opened with REELCORE_HW_RGB; the ARMX6's VPU), placed
+   as reelcore_draw_pixels would place it in w x h at pixels, which is the
+   screen's memory at screen pixel sx, sy (from the top left; with
+   REELCORE_NO_BORDERS the bars left alone), while the program does
+   something else. hwvideo takes the best way it has: the GPU (RISC3D's YUV
+   present, the GC320 on the ARMX6), else IPU2, else the ARM. The picture is
+   made a few pixels narrower to a multiple of 8 (shorter to even), centred,
+   the strips beside it black (IPU2's sizes). 0 started: call
+   reelcore_draw_hw_poll often until it says it's on the screen, and leave
+   that part of the screen alone until then; AVERROR(ENOSYS) not here
+   (another decoder, a copied, deinterlaced or cropped picture, TRGB,
+   something drawn over it, ...): use reelcore_draw_pixels; AVERROR(EBUSY)
+   one under way. */
+int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int sx, int sy, int w, int h, int bgr, int flags);
+/* 1 on the screen (or none under way), 0 not yet (never waits) */
 int reelcore_draw_hw_poll(ReelCore *v);
 int reelcore_draw_hw_busy(const ReelCore *v);   /* one under way */
 /* while one is under way, a word that becomes non-zero when it has ended
-   (the ARMX6's HWVideoIPU module: IPU2's interrupt moves it on): give it to
+   (when IPU2 is showing it, with the ARMX6's HWVideoIPU module: IPU2's
+   interrupt moves it on): give it to
    Wimp_Poll (bit 22) and sleep, then reelcore_draw_hw_poll. NULL: none
    under way, or no module (call reelcore_draw_hw_poll often instead) */
 volatile const uint32_t *reelcore_draw_hw_pollword(const ReelCore *v);
 int reelcore_draw_hw_ready(ReelCore *v);         /* the current picture likely to go (none under way) */
-void reelcore_draw_hw_stop(ReelCore *v);         /* one under way abandoned (also at close) */
+void reelcore_draw_hw_stop(ReelCore *v);         /* one under way finished first, then let go (also at close) */
+/* the ways (ReelCoreStats.hw_way): as hwvideo's HWVIDEO_SHOW_* */
+#define REELCORE_HW_WAY_NONE 0
+#define REELCORE_HW_WAY_GPU  1
+#define REELCORE_HW_WAY_IPU2 2
+#define REELCORE_HW_WAY_CPU  3
 
 /* The current picture where the hardware decoder wrote it, for a GPU to
    read in place (riscos-mesa's EGL_RISCOS_image_memory_yuv): opened with

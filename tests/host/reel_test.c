@@ -1403,6 +1403,7 @@ static int next_event(int *b)
             CHECK(fake_swaps == classic0 && ovl_shown == -1 && choices_has("gpu_presentation 1"),
                   "GPU on: %d usual swaps, overlay %d, saved %d", fake_swaps - classic0, ovl_shown,
                   choices_has("gpu_presentation 1"));
+            CHECK(fake_gpu_late == 1, "GPU on: late presents %d (want on for the window's surface)", fake_gpu_late);
             break;
         }
         case P_GPUWAPLAY: {                                           /* drawn at the picture area's size; redraws plot it */
@@ -1500,6 +1501,7 @@ static int next_event(int *b)
                   "GPU full screen: full %d, surface on &%x (%d), picture window open %d, %d usual surfaces, %d drawn at %dx%d",
                   reel_test_fullscreen(), fake_gpu_win, fake_gpu_surfaces, child_open, fake_surfaces,
                   fake_video_draws - draws0, fake_video_w, fake_video_h);
+            CHECK(!fake_gpu_late, "GPU full screen: late presents asked for the screen's surface");
             break;
         }
         case P_GPUFULLREDRAW:                                         /* ... and its redraws are EGL's too */

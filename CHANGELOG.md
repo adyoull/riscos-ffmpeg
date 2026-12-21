@@ -5,6 +5,16 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel on the ARMX6: the VPU's pictures shown by the GPU** (riscos-reelhwaccel
+  devkit 0.2.52's `hwvideo_frame_show`). The GC320 converts and scales the
+  VPU's own picture straight onto the screen, through RISC3D's YUV present,
+  when "Use the 2D core for video" is ticked in Configure's RISC3D page;
+  otherwise IPU2 does, as before. The log says which way ("pictures shown
+  by gpu" or "ipu2", and why not the GPU).
+- **ReelEGL: late presents** (riscos-mesa 20.3.5-32's `EGL_PRESENT_LATE_RISCOS`)
+  for the window's surface: each present is waited for at the next, so the
+  GPU shows one picture while the next is decoded. `ReelEGL$PresentLate 0`
+  leaves them off; older !MesaLibs ignore it.
 - **riscos-reelhwaccel devkit 0.2.51** (hwvideo 0.12): h264_reelhw has an
   `nv12` option (off by default): NV12 frames where the decoder gives them
   (the Pi's VideoCore), yuv420p elsewhere; each frame's `format` says

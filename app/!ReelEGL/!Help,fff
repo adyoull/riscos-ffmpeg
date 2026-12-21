@@ -70,6 +70,11 @@ How it draws
   pictures drawn that way and those uploaded (the stats panel or
   subtitles over the picture, or anything the GPU refuses, are
   uploaded). *Set ReelEGL$NoImages 1 always uploads, to compare.
+  With !MesaLibs 20.3.5-32 or later, a picture that fills the window is
+  put on the screen by the 2D core directly (eglPresentImageRISCOS),
+  with no OpenGL drawing at all, and each picture is shown while the
+  next is decoded (late presents: *Set ReelEGL$PresentLate 0 waits for
+  each instead). 720p30 then plays at 30 pictures a second on an ARMX6.
 - Subtitles (V, J, the Subtitles menu and its Character set, subtitle
   files beside the video or in Subs, or dropped on it), chapters (Page Up/Down, the Chapters menu), frame
   steps (. and , while paused) and turned phone videos work as in Reel

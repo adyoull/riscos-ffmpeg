@@ -38,7 +38,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.12"
+#define HWVIDEO_VERSION "0.13"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -253,6 +253,46 @@ typedef struct {
     int layout, x, y;           /* (0.11; rebuild against this header: the struct grew) */
 } hwvideo_buffer;
 int hwvideo_frame_buffer(const hwvideo_frame *f, hwvideo_buffer *b);
+
+/* (0.13) A frame shown on the screen the best way there is: the program says where, hwvideo chooses how.
+   rects: n (1 to 256) rectangles of the screen, as a Wimp redraw gives them (converted to screen pixels from the
+   top left: x, y, w, h), and for each, where its top left sits in the picture scaled to scaled_w x scaled_h (sx, sy;
+   0, 0 for the picture's corner). scaled_w/scaled_h 0: the frame's own size. Rectangles are clipped to the screen
+   and to the scaled picture. flags: HWVIDEO_SHOW_BT709 / _FULL_RANGE (as the stream says), and _NO_GPU / _NO_IPU
+   to leave a way out (ReelHWAccel$Show "ipu" or "cpu" does the same for every program).
+   The ways, best first, each falling through to the next when it can't (hwvideo_show_why says why):
+   - HWVIDEO_SHOW_GPU: the GPU converts and scales the frame where it is, straight onto the screen, through RISC3D's
+     YUV present (RISC3D 0.18+: on the ARMX6 EtnaRender 0.28+ with the GC320, "Use the 2D core for video" ticked in
+     Configure's RISC3D page). Each picture buffer is imported once, for as long as it exists. The ARMX6's frames
+     (coda's) for now; video range only unless the driver takes full range. When the GPU refuses (the setting off,
+     Turbo Graphics holding the core) it is asked again every 2 seconds.
+   - HWVIDEO_SHOW_IPU2: the ARMX6's IPU2 (as hwvideo_frame_to_rgb_start), on a 32bpp screen with scaled_w a multiple
+     of 8 and scaled_h even. One rectangle covering the whole scaled picture is converted straight onto the screen;
+     anything else is converted into hwvideo's own memory, which this call waits for (IPU2's 15-45 ms, once a
+     picture: a redraw of the same picture only copies), and the rectangles copied from it.
+   - HWVIDEO_SHOW_CPU: the ARM, nearest-pixel, on a 32bpp screen.
+   Returns HWVIDEO_OK when one way has shown it or is showing it (never waiting for the GPU); HWVIDEO_UNSUPPORTED
+   only if none could (hwvideo_show_why); HWVIDEO_EINVAL. Core 0 only.
+   The GPU and IPU2 (straight to the screen) finish after the call returns: keep the frame until hwvideo_show_done
+   says 1 (e.g. give frame N back once N+1 is shown). Releasing a frame sooner waits for it (up to 0.2 s). Draw
+   anything over the video (subtitles) after hwvideo_show_done says 1, or after the call for the CPU's way. */
+typedef struct { int x, y, w, h, sx, sy; } hwvideo_rect;
+#define HWVIDEO_SHOW_BT709      1u     /* (as HWVIDEO_RGB_BT709) */
+#define HWVIDEO_SHOW_FULL_RANGE 2u
+#define HWVIDEO_SHOW_NO_GPU     4u
+#define HWVIDEO_SHOW_NO_IPU     8u
+/* the ways (hwvideo_show_way) */
+#define HWVIDEO_SHOW_NONE 0
+#define HWVIDEO_SHOW_GPU  1
+#define HWVIDEO_SHOW_IPU2 2
+#define HWVIDEO_SHOW_CPU  3
+int hwvideo_frame_show(hwvideo_frame *f, const hwvideo_rect *rects, int n, int scaled_w, int scaled_h, unsigned flags);
+int hwvideo_show_done(hwvideo_frame *f);      /* 1: what was shown of f is on the screen, f may go back; never waits */
+int hwvideo_show_wait(hwvideo_frame *f, int cs);   /* as hwvideo_show_done, waiting up to cs centiseconds (-1: until done; the GPU's
+                                                 wait sleeps until its interrupt): 1 done, 0 not yet */
+int hwvideo_show_way(void);                   /* the way the last call used (HWVIDEO_SHOW_...) */
+const char *hwvideo_show_way_name(int way);   /* "gpu", "ipu2", "cpu", "none" */
+const char *hwvideo_show_why(void);           /* why the last call didn't use a better way ("" if it used the best) */
 /* physically contiguous memory, not cacheable, for hwvideo_frame_to_rgb_start's destination when it isn't the
    screen (a sprite's pixels, say); reading it back is slow (uncached): NULL if none (hwvideo_rgb_error) */
 void *hwvideo_rgb_alloc(size_t size);

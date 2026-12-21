@@ -295,13 +295,16 @@ vpu_fw_imx6q of your own.) Media info then says
 Without the firmware, the CPU decodes as before. Reel$NoVideoCore turns
 this off too.
 
-On the ARMX6 the i.MX6's image processor (IPU2) also turns the VPU's
-pictures into screen colours and scales them, straight onto the screen,
-whenever nothing is over the picture: the CPU is free meanwhile. The
-HWVideoIPU module inside !Reel (loaded by !Run, and only on an ARMX6)
-lets Reel sleep while it does. Subtitles, the stats on the picture, and
-the Fill or Original picture sizes are drawn by the CPU as before.
-*Set Reel$IPU 0 before starting Reel turns the image processor off.
+On the ARMX6 the hardware also turns the VPU's pictures into screen
+colours and scales them, straight onto the screen, whenever nothing is
+over the picture: the CPU is free meanwhile. The GPU's 2D core does it
+when "Use the 2D core for video" is ticked in Configure's RISC3D page
+(RISC3D 0.18 or later, with EtnaRender); otherwise the image processor
+(IPU2) does. The HWVideoIPU module inside !Reel (loaded by !Run, and
+only on an ARMX6) lets Reel sleep while the image processor works.
+Subtitles, the stats on the picture, and the Fill or Original picture
+sizes are drawn by the CPU as before. *Set Reel$IPU 0 before starting
+Reel turns both off.
 
 On a Raspberry Pi 4 (and 400 and CM4), HEVC video (H.265, as in many 4K
 and 10-bit files) is decoded the same way by the Pi 4's own HEVC

@@ -14,6 +14,13 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.52, `riscos-reelhwaccel-devkit-0.2.52.tgz` (sha256
+  14b959d78eb670f01ed8af9984ff60f05e346f1801176866565ecaf65bc5b21e, dist/r104,
+  release v0.2.52): hwvideo 0.13, `hwvideo_frame_show` (a picture shown on the
+  screen the best way the machine has: the GPU through RISC3D's YUV present,
+  else IPU2, else the ARM), which reelcore_draw_hw_start now uses in place of
+  `hwvideo_frame_to_rgb_start`. No structure changed shape; the libraries
+  rebuilt; the patches (0033 the same as 0.2.51's) and HWVideoIPU unchanged.
 - Devkit 0.2.51, `riscos-reelhwaccel-devkit-0.2.51.tgz` (sha256
   fc44ee797253660a8da70e30a97a5d83cb586f17a9c7a05aead6dc5505bb6953, dist/r101):
   hwvideo 0.12 (`hwvideo_frame_find` finds the VideoCore's frames too);

@@ -928,16 +928,18 @@ static void sprite_plot(int x, int y1, const box_t *clip)
     swi(OS_SpriteOp, &r);
 }
 
-/* The ARMX6's IPU2 (hwvideo 0.7): the picture converted and scaled by
-   hardware straight into the screen, while Reel goes back to the Wimp
-   (reelcore_draw_hw_start): the conversion off the CPU. It takes 18 ms for
-   720p 1:1 and 29-44 ms for 1080p to a 720p-1080p window (swscale took
-   10 ms at 720p 1:1 on core 0, about 22 at 1080p), in tiles each started
-   when the last is done (ipu_poll, at every Wimp poll, with nulls coming at
-   once while one is under way). The next picture waits for it (as for a
-   refresh: show_frame_now). When it's done the window is looked at again:
+/* The ARMX6's VPU pictures shown by hardware straight onto the screen,
+   while Reel goes back to the Wimp (reelcore_draw_hw_start: riscos-
+   reelhwaccel's hwvideo_frame_show, 0.2.52): the conversion off the CPU.
+   hwvideo takes the GPU (RISC3D's YUV present on the GC320, with "Use the
+   2D core for video" ticked: about 10 ms of GPU work at 1080p) or else IPU2
+   (18 ms for 720p 1:1, 29-44 ms for 1080p to a 720p-1080p window, in tiles
+   each started when the last is done; swscale took 10 ms at 720p 1:1 on
+   core 0, about 22 at 1080p). ipu_poll, at every Wimp poll, with nulls
+   coming at once while one is under way, sees it end. The next picture
+   waits for it (as for a refresh: show_frame_now). When it's done the window is looked at again:
    if anything was opened over the picture meanwhile, or it moved, what the
-   IPU wrote there is redrawn. Reel$IPU 0 switches it off. */
+   hardware wrote there is redrawn. Reel$IPU 0 switches it off. */
 #define IPU_WANTED (!direct.off && !direct.ipu_off)
 
 /* Can this picture go straight into screen memory? (Its rectangle not
@@ -974,10 +976,10 @@ static int direct_draw(int w, const int *b, box_t want, box_t area)
     col = (ox + area.x0) >> S.xeig;
     row = (S.scr_h - (oy + area.y1)) >> S.yeig;
     if (!direct.ipu_off && !reelcore_draw_hw_busy(S.v) &&
-        reelcore_draw_hw_start(S.v, (uint8_t *)(intptr_t)out[0] + row * out[1] + col * 4, out[1], S.spr_w, S.spr_h,
-                               S.trgb, pic_flags_of[S.pic_mode] | REELCORE_NO_BORDERS) == 0) {
+        reelcore_draw_hw_start(S.v, (uint8_t *)(intptr_t)out[0] + row * out[1] + col * 4, out[1], (int)col, (int)row,
+                               S.spr_w, S.spr_h, S.trgb, pic_flags_of[S.pic_mode] | REELCORE_NO_BORDERS) == 0) {
         if (!direct.ipu_said)
-            lg("drawing with the IPU straight into the screen");
+            lg("drawing with hwvideo_frame_show straight onto the screen");
         direct.ipu_said = 1;
         direct.ipu_win = w;
         direct.ipu_ox = ox;
@@ -1004,11 +1006,11 @@ static int direct_draw(int w, const int *b, box_t want, box_t area)
 }
 
 
-/* The IPU's conversion under way taken on (each tile starts the next):
-   0 still going, 1 done (or none). Done, the picture is checked to have
-   stayed where it was, uncovered; if not, the screen there is redrawn
-   (another task's window opened over it meanwhile had the picture written
-   over it). Failed: the picture redrawn (the sprite, by swscale). */
+/* The picture hwvideo is showing taken on (IPU2: each tile starts the
+   next): 0 still going, 1 on the screen (or none). Then the picture is
+   checked to have stayed where it was, uncovered; if not, the screen there
+   is redrawn (another task's window opened over it meanwhile had the
+   picture written over it). */
 static int ipu_poll(void)
 {
     int r, b[11], all = 0;
@@ -1065,6 +1067,17 @@ static int ipu_poll(void)
 #define EGL_PRESENT_RISCOS 0x3FFD
 #endif
 #define GP_CHECK_SWAPS 3                /* swaps before asking whether the GPU itself shows them */
+/* riscos-mesa 20.3.5-32's late presents: a window surface's presents (its
+   eglSwapBuffers and eglPresentImageRISCOS) return once queued, each
+   waited for at the next, so the GPU shows one picture while the next is
+   decoded (720p30 on the ARMX6: asleep 30% of the time, not 5%). The cost:
+   a menu opened over the video in those few ms can have that one picture
+   over it until its redraw. ffegl_video holds each picture until the next
+   present has returned, as they need. Older !MesaLibs refuse the attribute
+   (nothing changes). ReelEGL$PresentLate 0 leaves them off. */
+#ifndef EGL_PRESENT_LATE_RISCOS
+#define EGL_PRESENT_LATE_RISCOS 0x3FEF
+#endif
 
 static int egl_init(void)
 {
@@ -1268,6 +1281,7 @@ static struct {
     unsigned swaps, drawn;
     int presented;                      /* the GPU itself shows the frames (EGL_PRESENT_RISCOS) */
     int images, images_said;            /* the decoder's pictures read in place (ffegl_video_use_images); -1 unsaid */
+    int late_said;                      /* late presents logged */
 } gp = { .avail = -1, .ctx = EGL_NO_CONTEXT, .surf = EGL_NO_SURFACE, .images_said = -1 };
 
 static void window_state(int w, int *block);
@@ -1501,6 +1515,15 @@ static int gp_surf_make(int w, int h, int full)
         gp.images_said = gp.images;
     }
     eglSwapInterval(S.dpy, full && !S.vsync ? 0 : 1);
+    if (!full) {
+        const char *e = getenv(APP "$PresentLate");
+        if (!(e && !strcmp(e, "0")) && eglSurfaceAttrib(S.dpy, gp.surf, EGL_PRESENT_LATE_RISCOS, EGL_TRUE) &&
+            !gp.late_said) {
+            lg("GPU presentation: late presents (each waited for at the next)");
+            gp.late_said = 1;
+        }
+        eglGetError();                      /* (EGL_BAD_ATTRIBUTE from older !MesaLibs: none) */
+    }
     gp.swaps = 0;
     gp.presented = 0;
     lg("GPU presentation: surface on %s &%x%s", full ? "the full screen window" :
@@ -3802,6 +3825,13 @@ static info_row_t *info_add(int heading, const char *label, const char *value)
 /* Who decodes the video (ReelCoreStats.decoder), and on the ARM with how
    many threads (on the worker cores with MWC: reelcore_use_cores); long:
    for the stats on the picture. Into a static buffer. */
+/* hwvideo_frame_show's way (ReelCoreStats.hw_way), for the log */
+static const char *hw_way_name(int way)
+{
+    static const char *const names[] = { "none", "gpu", "ipu2", "cpu" };
+    return way >= 0 && way < (int)(sizeof(names) / sizeof(names[0])) ? names[way] : "?";
+}
+
 static const char *decoder_name(const ReelCoreStats *st, int longer)
 {
     static char name[96];
@@ -5798,7 +5828,7 @@ static void tick(void)
         draws = S.draw_n - p_draw_n;
         reelcore_debug(S.v, d, sizeof(d));
         lg("%s; %d nulls, %d pictures in %.2f s, asleep %u%%; ms a picture: decode %.1f (%s), convert %.1f (to %dx%d), "
-           "draw %.1f (%u of %u straight to the screen; IPU %u, %.1f ms each, %u redrawn, %u polls on its word, "
+           "draw %.1f (%u of %u straight to the screen; hwvideo %u by %s, %.1f ms each, %u redrawn, %u polls on its word, "
            "%u woken by it), deinterlace %.1f; %.0f ms "
            "updating; overlay: %u waited for a refresh, %u replaced", d, S.log_nulls,
            S.log_frames, (t - S.log_cs) / 100.0,
@@ -5808,6 +5838,7 @@ static void tick(void)
                                    one replaced before its refresh isn't converted; by those shown it read 9.5 ms at
                                    4K 10-bit, half the 18 each conversion took) */
            draws ? (S.draw_ms - p_draw_ms) / draws : 0.0, S.direct_n - p_direct, draws, st.hw_rgb - p.hw_rgb,
+           hw_way_name(st.hw_way),
            st.hw_rgb > p.hw_rgb ? (st.hw_rgb_time - p.hw_rgb_time) * 1000 / (st.hw_rgb - p.hw_rgb) : 0.0,
            S.ipu_redrawn - p_ipu_redrawn, S.ipu_sleeps - p_ipu_sleeps, S.ipu_woken - p_ipu_woken,
            st.deinterlaced > p.deinterlaced ? (st.deinterlace_time - p.deinterlace_time) * 1000 / (st.deinterlaced - p.deinterlaced) : 0.0,

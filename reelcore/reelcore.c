@@ -256,11 +256,12 @@ struct ReelCore {
     int vc_vpu;                        /* ... the i.MX6's VPU (not the VideoCore) */
     int vc_rgb;                        /* ... its pictures convertible by the IPU (REELCORE_HW_RGB, zero copy) */
     int vc_inplace;                    /* ... its pictures left in its buffers (REELCORE_HW_RGB or _YUV) */
-    AVFrame *rgb_frame;                /* the picture the IPU is converting (reelcore_draw_hw_start), held */
+    AVFrame *rgb_frame;                /* the picture being shown (reelcore_draw_hw_start), held until done */
     int64_t rgb_t0, t_rgb;             /* when it started; total time from start to done (us) */
-    unsigned rgb_n, rgb_errors, rgb_refused;
-    int rgb_done;                      /* its result, once rgb_advance has seen it end (1, or < 0) */
-    char rgb_said[96];                 /* the last reason logged for the IPU refusing */
+    unsigned rgb_n, rgb_refused;
+    int rgb_done;                      /* 1 once rgb_advance has seen it on the screen */
+    int rgb_way;                       /* the way hwvideo_frame_show took (HWVIDEO_SHOW_*), 0 none yet */
+    char rgb_said[96];                 /* the last reason logged for refusing, or for a slower way */
     int vc_failed;                     /* ... which failed part way: the ARM's decoder from here on */
     /* the chosen streams themselves: the reader thread's av_read_frame can
        add streams (MPEG-TS, HLS), reallocating fmt->streams, while this
@@ -2473,7 +2474,7 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->convert_time = v->t_convert / 1e6;
     st->hw_rgb = v->rgb_n;
     st->hw_rgb_time = v->t_rgb / 1e6;
-    st->hw_rgb_errors = v->rgb_errors;
+    st->hw_way = v->rgb_way;
     st->hw_rgb_refused = v->rgb_refused;
     st->convert_w = v->conv_w;
     st->convert_h = v->conv_h;
@@ -7065,11 +7066,34 @@ static int rgb_refuse(ReelCore *v, const char *why)
     return AVERROR(ENOSYS);
 }
 
-int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, int bgr, int flags)
+/* the way hwvideo_frame_show took logged when it changes, with why a
+   better one wasn't used */
+static void say_way(ReelCore *v, int way)
+{
+#ifdef REELCORE_HWVIDEO
+    if (way != v->rgb_way) {
+        const char *why = hwvideo_show_why();
+        av_log(NULL, AV_LOG_INFO, "reelcore: pictures shown by %s%s%s\n", hwvideo_show_way_name(way),
+               why && *why ? ": " : "", why ? why : "");
+        v->rgb_way = way;
+    }
+#else
+    (void)v; (void)way;
+#endif
+}
+
+#ifdef REELCORE_HWVIDEO
+_Static_assert(REELCORE_HW_WAY_NONE == HWVIDEO_SHOW_NONE && REELCORE_HW_WAY_GPU == HWVIDEO_SHOW_GPU &&
+               REELCORE_HW_WAY_IPU2 == HWVIDEO_SHOW_IPU2 && REELCORE_HW_WAY_CPU == HWVIDEO_SHOW_CPU,
+               "reelcore's ways are hwvideo's");
+#endif
+
+int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int sx, int sy, int w, int h, int bgr, int flags)
 {
 #ifdef REELCORE_HWVIDEO
     AVFrame *f = cur_frame(v);
     hwvideo_frame *hf;
+    hwvideo_rect rect;
     uint8_t *p = pixels;
     int x, y, rw, rh, cx, cy, cw, ch, x8, w8, h2, r;
     unsigned how = 0;
@@ -7080,17 +7104,18 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, i
     if (!v->vc_rgb)
         return AVERROR(ENOSYS);                /* (not the VPU, or not asked for: nothing to say) */
     if (bgr)
-        return rgb_refuse(v, "the screen's colours are TRGB (the IPU writes TBGR)");
+        return rgb_refuse(v, "the screen's colours are TRGB (IPU2 writes TBGR)");
     if (reelcore_layers_shown(v))
         return rgb_refuse(v, "something drawn over the picture");
     if (!(hf = hwvideo_frame_find(f->data[0])))
         return rgb_refuse(v, "not the VPU's own picture (copied or deinterlaced)");
     place_picture(v, f->width, f->height, w, h, flags, &x, &y, &rw, &rh, &cx, &cy, &cw, &ch);
     if (cx || cy || cw != f->width || ch != f->height)
-        return rgb_refuse(v, "the picture cropped (the IPU takes all of it)");
-    /* the IPU writes w x h with w a multiple of 8 and h even, from an
-       address in 8s: the picture a few pixels narrower (shorter), centred,
-       the strips beside it black */
+        return rgb_refuse(v, "the picture cropped (hwvideo shows all of it)");
+    /* IPU2 (the way after the GPU) writes w x h with w a multiple of 8 and
+       h even, from an address in 8s: the picture a few pixels narrower
+       (shorter), centred, the strips beside it black, whichever way shows
+       it (so the ARM's nearest-pixel way is never needed for the size) */
     x8 = (x + 1) & ~1;
     w8 = (rw - (x8 - x)) & ~7;
     h2 = rh & ~1;
@@ -7100,16 +7125,16 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, i
     if (w8 < 8 || h2 < 2 || f->width > 4 * w8 || f->height > 4 * h2)
         return rgb_refuse(v, "shrunk more than 4:1 (or too small)");
     if (f->colorspace == AVCOL_SPC_BT709)
-        how |= HWVIDEO_RGB_BT709;
+        how |= HWVIDEO_SHOW_BT709;
     if (f->color_range == AVCOL_RANGE_JPEG)
-        how |= HWVIDEO_RGB_FULL_RANGE;
-    r = hwvideo_frame_to_rgb_start(hf, p + (size_t)y * pitch + (size_t)x8 * 4, pitch, w8, h2, how);
-    if (r == HWVIDEO_AGAIN)
-        return AVERROR(EBUSY);
+        how |= HWVIDEO_SHOW_FULL_RANGE;
+    rect = (hwvideo_rect){ sx + x8, sy + y, w8, h2, 0, 0 };
+    r = hwvideo_frame_show(hf, &rect, 1, w8, h2, how);
     if (r != HWVIDEO_OK)
-        return rgb_refuse(v, hwvideo_rgb_error() ? hwvideo_rgb_error() : "refused");
-    if (!(v->rgb_frame = av_frame_clone(f))) {     /* (held until it's done) */
-        hwvideo_rgb_stop();
+        return rgb_refuse(v, hwvideo_show_why() && *hwvideo_show_why() ? hwvideo_show_why() : "refused");
+    say_way(v, hwvideo_show_way());
+    if (!(v->rgb_frame = av_frame_clone(f))) {     /* (held until it's on the screen) */
+        hwvideo_show_wait(hf, -1);
         return AVERROR(ENOMEM);
     }
     v->rgb_t0 = av_gettime_relative();
@@ -7121,19 +7146,28 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int w, int h, i
         fill_black(p, pitch, x8, y + h2, w8, rh - h2);
     return 0;
 #else
-    (void)v; (void)pixels; (void)pitch; (void)w; (void)h; (void)bgr; (void)flags;
+    (void)v; (void)pixels; (void)pitch; (void)sx; (void)sy; (void)w; (void)h; (void)bgr; (void)flags;
     return AVERROR(ENOSYS);
 #endif
 }
 
-/* The IPU's conversion moved on (hwvideo_rgb_poll starts each tile when the
-   last is done): called often while decoding too, not only when the
-   program asks, so the tiles follow one another closely. */
+#ifdef REELCORE_HWVIDEO
+static hwvideo_frame *shown_frame(const ReelCore *v)
+{
+    return v->rgb_frame ? hwvideo_frame_find(v->rgb_frame->data[0]) : NULL;
+}
+#endif
+
+/* The picture being shown looked at again (IPU2's tiles move on inside
+   hwvideo_show_done): called often while decoding too, not only when the
+   program asks, so IPU2's tiles follow one another closely. */
 static void rgb_advance(ReelCore *v)
 {
 #ifdef REELCORE_HWVIDEO
-    if (v->rgb_frame && !v->rgb_done)
-        v->rgb_done = hwvideo_rgb_poll();
+    if (v->rgb_frame && !v->rgb_done) {
+        hwvideo_frame *hf = shown_frame(v);
+        v->rgb_done = !hf || hwvideo_show_done(hf);
+    }
 #else
     (void)v;
 #endif
@@ -7142,20 +7176,13 @@ static void rgb_advance(ReelCore *v)
 int reelcore_draw_hw_poll(ReelCore *v)
 {
 #ifdef REELCORE_HWVIDEO
-    int r;
     if (!v || !v->rgb_frame)
         return 1;
     rgb_advance(v);
-    if ((r = v->rgb_done) == 0)
+    if (!v->rgb_done)
         return 0;
     v->rgb_done = 0;
     av_frame_free(&v->rgb_frame);
-    if (r < 0) {
-        v->rgb_errors++;
-        av_log(NULL, AV_LOG_WARNING, "reelcore: the IPU stopped answering (%s): that picture drawn again\n",
-               hwvideo_rgb_error() ? hwvideo_rgb_error() : "?");
-        return AVERROR_EXTERNAL;
-    }
     v->rgb_n++;
     v->t_rgb += av_gettime_relative() - v->rgb_t0;
     return 1;
@@ -7173,7 +7200,7 @@ int reelcore_draw_hw_busy(const ReelCore *v)
 volatile const uint32_t *reelcore_draw_hw_pollword(const ReelCore *v)
 {
 #ifdef REELCORE_HWVIDEO
-    return v && v->rgb_frame && !v->rgb_done ? hwvideo_rgb_pollword() : NULL;
+    return v && v->rgb_frame && !v->rgb_done && v->rgb_way == HWVIDEO_SHOW_IPU2 ? hwvideo_rgb_pollword() : NULL;
 #else
     (void)v;
     return NULL;
@@ -7196,8 +7223,9 @@ void reelcore_draw_hw_stop(ReelCore *v)
 {
 #ifdef REELCORE_HWVIDEO
     if (v && v->rgb_frame) {
-        if (!v->rgb_done)
-            hwvideo_rgb_stop();
+        hwvideo_frame *hf = shown_frame(v);
+        if (!v->rgb_done && hf)
+            hwvideo_show_wait(hf, 20);          /* (the GPU or IPU2 can't be stopped part way: finished) */
         v->rgb_done = 0;
         av_frame_free(&v->rgb_frame);
     }

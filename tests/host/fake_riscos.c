@@ -155,6 +155,7 @@ EGLSurface eglCreateWindowSurface(EGLDisplay d, EGLConfig c, EGLNativeWindowType
         if (fake_gpu_surfaces || (long)w <= 0) return EGL_NO_SURFACE;
         fake_gpu_scale = 1;
         fake_gpu_wa = 0;
+        fake_gpu_late = 0;
         for (; a && *a != EGL_NONE; a += 2) {
             if (a[0] == EGL_WINDOW_SCALE_RISCOS) fake_gpu_scale = a[1];
             else if (a[0] == EGL_WORK_AREA_WIDTH_RISCOS) { fake_gpu_wa = 1; fake_gpu_wa_w = a[1]; }
@@ -199,6 +200,15 @@ EGLBoolean eglDestroySurface(EGLDisplay d, EGLSurface s)
     free(mem); mem = NULL; fake_surfaces--; return EGL_TRUE;
 }
 EGLBoolean eglSwapInterval(EGLDisplay d, EGLint i) { fake_swap_interval = i; return EGL_TRUE; }
+/* riscos-mesa 20.3.5-32's late presents (EGL_PRESENT_LATE_RISCOS) on the GPU's surface */
+int fake_gpu_late;
+EGLBoolean eglSurfaceAttrib(EGLDisplay d, EGLSurface s, EGLint attr, EGLint v)
+{
+    if (s != (EGLSurface)3 || attr != 0x3FEF)
+        return EGL_FALSE;
+    fake_gpu_late = v;
+    return EGL_TRUE;
+}
 EGLBoolean eglLockSurfaceKHR(EGLDisplay d, EGLSurface s, const EGLint *a)
 {
     if (fake_locked) return EGL_FALSE;
