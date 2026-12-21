@@ -255,6 +255,7 @@ struct ReelCore {
     char vc_name[48];                  /* ... which, for Media info and the log */
     int vc_vpu;                        /* ... the i.MX6's VPU (not the VideoCore) */
     int vc_rgb;                        /* ... its pictures convertible by the IPU (REELCORE_HW_RGB, zero copy) */
+    int vc_inplace;                    /* ... its pictures left in its buffers (REELCORE_HW_RGB or _YUV) */
     AVFrame *rgb_frame;                /* the picture the IPU is converting (reelcore_draw_hw_start), held */
     int64_t rgb_t0, t_rgb;             /* when it started; total time from start to done (us) */
     unsigned rgb_n, rgb_errors, rgb_refused;
@@ -1061,13 +1062,15 @@ static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *co
     int vpu = which && !strcmp(which, "i.MX6 VPU");
 #ifdef REELCORE_HWVIDEO
     int rgb = vpu && (v->flags & REELCORE_HW_RGB) && (features & HWVIDEO_FEAT_RGB);
+    int yuv = vpu && (v->flags & REELCORE_HW_YUV) ? 2 : 0;   /* (a GPU's: the one drawn, one in flight) */
 #else
-    int rgb = 0;
+    int rgb = 0, yuv = 0;
 #endif
-    if (vpu && !rgb)
+    int bufs = 3 + keep + rgb + yuv;                       /* (+1: the IPU's) */
+    if (vpu && !rgb && !yuv)
         av_dict_set_int(&opts, "zero_copy", 0, 0);
     else
-        av_dict_set_int(&opts, "out_buffers", 3 + keep + rgb > 16 ? 16 : 3 + keep + rgb, 0);   /* (+1: the IPU's) */
+        av_dict_set_int(&opts, "out_buffers", bufs > 16 ? 16 : bufs, 0);
     c = open_with_opts(st, codec, &opts);
     av_dict_free(&opts);
     if (!c)
@@ -1075,6 +1078,7 @@ static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *co
     snprintf(v->vc_name, sizeof(v->vc_name), "%s (%s)", which ? which : "hardware decoder", name);
     v->vc_vpu = vpu;
     v->vc_rgb = rgb;
+    v->vc_inplace = vpu && (rgb || yuv);
     v->vc = 1;
     v->vc_drop = INT64_MIN;
     av_log(NULL, AV_LOG_INFO, "reelcore: H.264 decoded by the %s\n", v->vc_name);
@@ -7202,6 +7206,65 @@ void reelcore_draw_hw_stop(ReelCore *v)
 #endif
 }
 
+/* REELCORE_YUV_709 / _FULL for a frame, as convert() decides */
+static int frame_colour(const AVFrame *f)
+{
+    int c = 0;
+    if (f->colorspace == AVCOL_SPC_BT709)
+        c |= REELCORE_YUV_709;
+    if (f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P || f->format == AV_PIX_FMT_YUVJ422P ||
+        f->format == AV_PIX_FMT_YUVJ444P || f->format == AV_PIX_FMT_YUVJ440P || f->format == AV_PIX_FMT_YUVJ411P)
+        c |= REELCORE_YUV_FULL;                   /* (every yuvj format is full range) */
+    return c;
+}
+
+/* ---- the picture read in place by a GPU (REELCORE_HW_YUV) ---------------- */
+
+int reelcore_hw_yuv(ReelCore *v, ReelCoreHwYuv *y)
+{
+#ifdef REELCORE_HWVIDEO
+    AVFrame *f;
+    hwvideo_frame *hf;
+    hwvideo_buffer b;
+    if (!v || !(f = cur_frame(v)))
+        return AVERROR(EAGAIN);
+    if (!v->vc_inplace || reelcore_layers_shown(v) || f->format != AV_PIX_FMT_YUV420P ||
+        !(hf = hwvideo_frame_find(f->data[0])) || hwvideo_frame_buffer(hf, &b) != HWVIDEO_OK)
+        return AVERROR(ENOSYS);
+    for (int i = 0; i < 3; i++) {                /* (cropping moves the planes' starts: from data[], not b's) */
+        uintptr_t at = (uintptr_t)f->data[i] - (uintptr_t)b.base;
+        int rows = i ? (f->height + 1) / 2 : f->height;
+        if ((uintptr_t)f->data[i] < (uintptr_t)b.base || f->linesize[i] <= 0 ||
+            at + (uintptr_t)f->linesize[i] * rows > b.size)
+            return AVERROR(ENOSYS);
+        y->offset[i] = (unsigned)at;
+        y->pitch[i] = f->linesize[i];
+    }
+    y->base = b.base;
+    y->size = b.size;
+    y->id = b.id;
+    y->cached = b.cached;
+    y->w = f->width;
+    y->h = f->height;
+    y->colour = frame_colour(f);
+    return 0;
+#else
+    (void)v; (void)y;
+    return AVERROR(ENOSYS);
+#endif
+}
+
+void *reelcore_hold(ReelCore *v)
+{
+    return v && v->cur ? av_frame_clone(v->cur) : NULL;
+}
+
+void reelcore_let_go(void *held)
+{
+    AVFrame *f = held;
+    av_frame_free(&f);
+}
+
 /* ---------------------------------------------------------------- options */
 
 int reelcore_set_speed(ReelCore *v, double speed)
@@ -7527,11 +7590,7 @@ int reelcore_draw_yuv420(ReelCore *v, uint8_t *const planes[3], const int pitch[
     Place pl[2];
     if (!f)
         return AVERROR(EAGAIN);
-    if (f->colorspace == AVCOL_SPC_BT709)            /* as convert() decides */
-        c |= REELCORE_YUV_709;
-    if (f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P || f->format == AV_PIX_FMT_YUVJ422P ||
-        f->format == AV_PIX_FMT_YUVJ444P || f->format == AV_PIX_FMT_YUVJ440P || f->format == AV_PIX_FMT_YUVJ411P)
-        c |= REELCORE_YUV_FULL;                   /* (every yuvj format is full range) */
+    c = frame_colour(f);
     if (colour)
         *colour = c;
     if (!planes)

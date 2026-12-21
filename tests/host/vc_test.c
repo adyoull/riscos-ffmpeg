@@ -123,6 +123,20 @@ const char *hwvideo_rgb_error(void) { return "stand-in"; }
 static uint32_t rgb_word;
 static int rgb_module = 1;
 volatile const uint32_t *hwvideo_rgb_pollword(void) { return rgb_module ? &rgb_word : NULL; }
+/* (0.9) a frame's whole block: here "the block" is all of memory from 0
+   (so the offsets are the planes' addresses), with the id the test sets */
+static unsigned fake_buf_id = 7;
+static int fake_buf_fail;
+int hwvideo_frame_buffer(const hwvideo_frame *f, hwvideo_buffer *b)
+{
+    if (fake_buf_fail || f != (const hwvideo_frame *)&rgb_frame_token)
+        return HWVIDEO_UNSUPPORTED;
+    memset(b, 0, sizeof(*b));
+    b->base = NULL;
+    b->size = 0xFFFFF000u;
+    b->id = fake_buf_id;
+    return HWVIDEO_OK;
+}
 #endif
 static int output_hw = -1, vc_is_hevc, hw_live, to_i420_calls, to_half_calls, half_refused;
 static long conv_px, drawn_px;          /* output pixels the block converted; pixels drawn */
@@ -1118,7 +1132,62 @@ int main(int argc, char **argv)
         if (v) {
             int s = reelcore_draw_hw_start(v, dst, PITCH, W, H, 0, REELCORE_NO_BORDERS);
             CHECK(zero_copy == 0 && s == AVERROR(ENOSYS), "IPU not asked for: zero_copy %d, start %d", zero_copy, s);
+            {   /* nor a GPU's reading in place */
+                ReelCoreHwYuv y;
+                CHECK(reelcore_hw_yuv(v, &y) == AVERROR(ENOSYS), "REELCORE_HW_YUV not asked for: described anyway");
+            }
             reelcore_close(v);
+        }
+        /* ... for a GPU to read in place (REELCORE_HW_YUV, riscos-mesa's
+           EGL_RISCOS_image_memory_yuv), without the IPU: zero copy, two
+           buffers more (the one drawn, one in flight); the picture
+           described where the decoder wrote it (the planes at their
+           offsets in the block, its id); held until let go; not with the
+           stats panel over it, nor a block hwvideo can't describe */
+        fake_rgb = 0;
+        {
+            out_buffers = zero_copy = -1;
+            v = reelcore_open(argv[1], REELCORE_NO_AUDIO | REELCORE_HW_YUV);
+            got = 0;
+            for (int i = 0; v && i < 2000 && !got; i++) {
+                got = reelcore_update(v) == REELCORE_NEW_FRAME;
+                fake_time += 0.01;
+            }
+            CHECK(v && got, "GPU in place: no picture");
+            if (v && got) {
+                ReelCoreHwYuv y;
+                AVFrame *held;
+                int r1 = reelcore_hw_yuv(v, &y), refs, same = 1, rp, rf;
+                static const char *rows_l[1] = { "x" }, *rows_v[1] = { "y" };
+                ReelCorePanel pan = { 0 };
+                held = reelcore_hold(v);
+                for (int i = 0; held && i < 3; i++)
+                    if ((uint8_t *)y.base + y.offset[i] != held->data[i] || y.pitch[i] != held->linesize[i])
+                        same = 0;
+                refs = held ? av_buffer_get_ref_count(held->buf[0]) : 0;
+                printf("  h264_reelhw on coda for a GPU: zero_copy %d, out_buffers %d; %dx%d, id %u, "
+                       "the planes %s; held (%d references)\n", zero_copy, out_buffers, y.w, y.h, y.id,
+                       same ? "where the decoder wrote them" : "WRONG", refs);
+                CHECK(zero_copy == -1 && out_buffers == 11, "GPU in place: zero_copy %d (want not asked), out_buffers %d "
+                      "(want 11: the VideoCore's 9, + 2 for the GPU)", zero_copy, out_buffers);
+                CHECK(r1 == 0 && held && same && y.id == fake_buf_id && y.w == held->width && y.h == held->height &&
+                      y.colour == 0, "GPU in place: described %d, held %p, the planes %s, id %u, %dx%d",
+                      r1, (void *)held, same ? "right" : "wrong", y.id, y.w, y.h);
+                CHECK(refs >= 2, "GPU in place: the held picture has %d references (want the decoder's block kept)", refs);
+                reelcore_let_go(held);
+                pan.rows = 1; pan.label[0] = rows_l[0]; pan.value[0] = rows_v[0];
+                reelcore_set_panel(v, &pan);
+                rp = reelcore_hw_yuv(v, &y);
+                reelcore_set_panel(v, NULL);
+                fake_buf_fail = 1;
+                rf = reelcore_hw_yuv(v, &y);
+                fake_buf_fail = 0;
+                CHECK(rp == AVERROR(ENOSYS) && rf == AVERROR(ENOSYS) && reelcore_hw_yuv(v, &y) == 0,
+                      "GPU in place: with the panel %d, a block not described %d (want ENOSYS), then %d",
+                      rp, rf, reelcore_hw_yuv(v, &y));
+            }
+            if (v)
+                reelcore_close(v);
         }
     }
     fake_rgb = 0;

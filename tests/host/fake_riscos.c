@@ -285,4 +285,10 @@ int ffegl_video_draw(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
     return 0;
 }
 void ffegl_video_free(FFEGLVideo *g) { if (!fake_ctx_current) fake_video_bad++; fake_videos--; }
+/* the decoder's pictures in place: not here (tested in ffegl_yuv_test);
+   let_go counted, with the context current */
+int fake_video_let_gos;
+int ffegl_video_use_images(FFEGLVideo *g, void *dpy) { (void)g; (void)dpy; return 0; }
+void ffegl_video_let_go(FFEGLVideo *g) { if (!g || !fake_ctx_current) fake_video_bad++; fake_video_let_gos++; }
+void ffegl_video_counts(const FFEGLVideo *g, FFEGLVideoCounts *c) { (void)g; memset(c, 0, sizeof(*c)); }
 #endif

@@ -3,6 +3,33 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
+## Not yet released
+
+- **ReelEGL: the VPU's pictures read by the GPU where they are** (riscos-mesa
+  20.3.5-32test10's `EGL_RISCOS_image_memory_yuv`; EtnaRender 0.26+ with
+  its 2D core on; riscos-reelhwaccel's `hwvideo_frame_buffer`). With GPU
+  presentation on, on an ARMX6 decoding H.264 on the VPU, each picture is
+  an EGLImage over the VPU's own buffer: one image a buffer, made once,
+  bound again for every picture (each bind has the GC320 convert it), and
+  the picture held until the GPU's fence after the draw has passed. The
+  processor copies nothing (the uploads took 40-65 ms a 720p picture).
+  Anything else is uploaded as before; `ReelEGL$NoImages 1` always
+  uploads. The log's "GPU:" line counts each way.
+  - **reelcore:** `REELCORE_HW_YUV` (open flag 512: the VPU's pictures
+    kept in its buffers, two more of them), `reelcore_hw_yuv` (the
+    current picture's buffer, planes, pitches, id and colours),
+    `reelcore_hold` / `reelcore_let_go`.
+  - **ffegl:** `ffegl_video_use_images`, `ffegl_video_let_go` (before
+    `reelcore_close`), `ffegl_video_counts`.
+  - **Tests:** `ffegl_yuv_test` (fake EGL and GL, a stand-in reelcore with
+    10 blocks): one image a block, every picture bound, held until its
+    fence (never more than 4), the attributes, a new id a new image,
+    refusals, uploads, let go. It is mutation-checked: binding only once,
+    letting go early, ignoring the id, a refusal not kept, a prefix taken
+    for the extension, no limit on held pictures. vc_test: the VPU's
+    picture described in place, held, refused with the panel or an
+    undescribed buffer, and not without the flag (mutation-checked).
+
 ## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-19): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.48
 
 - **riscos-crossdev 1.16 (UnixLib 5.0.3.14):** the release is built with

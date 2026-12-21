@@ -61,6 +61,15 @@ How it draws
   shaded; if anything goes wrong (or the GPU doesn't show the window
   itself) ReelEGL draws the usual way and the log says why; choosing it
   again tries again.
+  On an R-Comp ARMX6 decoding H.264 on its VPU, with EtnaRender's 2D
+  core on (*EtnaRender 2d on) and a !MesaLibs that offers
+  EGL_RISCOS_image_memory_yuv, the planes aren't uploaded at all: the
+  GPU reads each picture where the VPU wrote it (the 2D core turns it
+  into RGB), and the processor copies nothing. This is chosen when a
+  video opens with GPU presentation on. The log's "GPU:" line counts the
+  pictures drawn that way and those uploaded (the stats panel or
+  subtitles over the picture, or anything the GPU refuses, are
+  uploaded). *Set ReelEGL$NoImages 1 always uploads, to compare.
 - Subtitles (V, J, the Subtitles menu and its Character set, subtitle
   files beside the video or in Subs, or dropped on it), chapters (Page Up/Down, the Chapters menu), frame
   steps (. and , while paused) and turned phone videos work as in Reel

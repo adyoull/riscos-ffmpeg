@@ -139,7 +139,11 @@ int __dynamic_da_max_size = 128 << 20;
 #define ICON    "!reelegl"
 #define PURPOSE "Video player, EGL"
 #define IPU_WANTED 0        /* (the IPU writes the screen: Reel's straight-to-screen drawing only) */
+/* the decoder's pictures kept where it wrote them, for the GPU to read
+   (ffegl_video_use_images): with GPU presentation on when it opens */
+#define YUV_WANTED (gp_wanted() && !getenv(APP "$NoImages"))
 #else
+#define YUV_WANTED 0
 #define APP     "Reel"
 #define ICON    "!reel"
 #define PURPOSE "Video player"
@@ -1263,7 +1267,8 @@ static struct {
     FFEGLVideo *vid;
     unsigned swaps, drawn;
     int presented;                      /* the GPU itself shows the frames (EGL_PRESENT_RISCOS) */
-} gp = { .avail = -1, .ctx = EGL_NO_CONTEXT, .surf = EGL_NO_SURFACE };
+    int images, images_said;            /* the decoder's pictures read in place (ffegl_video_use_images); -1 unsaid */
+} gp = { .avail = -1, .ctx = EGL_NO_CONTEXT, .surf = EGL_NO_SURFACE, .images_said = -1 };
 
 static void window_state(int w, int *block);
 static void force_redraw(int w, int x0, int y0, int x1, int y1);
@@ -1489,6 +1494,12 @@ static int gp_surf_make(int w, int h, int full)
         gp_fail("the picture's shaders didn't compile");
         return -1;
     }
+    gp.images = !getenv(APP "$NoImages") && ffegl_video_use_images(gp.vid, S.dpy);
+    if (gp.images != gp.images_said) {          /* (said once, and again if it changes) */
+        lg("GPU presentation: %s", gp.images ? "the decoder's pictures read where it wrote them, when it can "
+           "(EGL_RISCOS_image_memory_yuv)" : "pictures uploaded (no EGL_RISCOS_image_memory_yuv)");
+        gp.images_said = gp.images;
+    }
     eglSwapInterval(S.dpy, full && !S.vsync ? 0 : 1);
     gp.swaps = 0;
     gp.presented = 0;
@@ -1585,6 +1596,16 @@ static void gp_redraw(int *block)
 #endif
 
 /* ---- the picture: whichever way it's drawn ---------------------------- */
+
+/* Before the player drawn is closed: the pictures the GPU still holds let
+   go (ffegl_video's images over the decoder's memory) */
+static void pic_let_go(void)
+{
+#ifdef REEL_EGL
+    if (gp.vid && gp.surf != EGL_NO_SURFACE && eglMakeCurrent(S.dpy, gp.surf, gp.surf, gp.ctx))
+        ffegl_video_let_go(gp.vid);
+#endif
+}
 
 static void pic_free(void)
 {
@@ -2651,6 +2672,7 @@ static void close_video(void)
     info_close();
     ov_destroy();
     panel_forget_video();
+    pic_let_go();
     reelcore_close(S.v);
     S.v = NULL;
     source_free(&S.cur);
@@ -3281,7 +3303,7 @@ static void play_source(const source_t *src)
                              (getenv(APP "$NoAutoFast") ? REELCORE_NO_AUTOFAST : 0) |
                              (getenv(APP "$NoVideoCore") ? REELCORE_NO_VIDEOCORE : 0) |
                              (getenv(APP "$NoHEVCBlock") ? REELCORE_NO_HEVC_BLOCK : 0) |
-                             (IPU_WANTED ? REELCORE_HW_RGB : 0));
+                             (IPU_WANTED ? REELCORE_HW_RGB : 0) | (YUV_WANTED ? REELCORE_HW_YUV : 0));
     if (!v) {
         char msg[300];
         snprintf(msg, sizeof(msg), "%s: %s", name, reelcore_last_error());
@@ -3370,6 +3392,7 @@ static void opened(ReelCore *v, const source_t *src)
     resume_note();                      /* where the one playing now was */
     if (S.v) {                          /* replace what was playing, keep the window */
         panel_forget_video();
+        pic_let_go();
         reelcore_close(S.v);
         S.v = NULL;
     }
@@ -5774,6 +5797,18 @@ static void tick(void)
            S.ipu_redrawn - p_ipu_redrawn, S.ipu_sleeps - p_ipu_sleeps, S.ipu_woken - p_ipu_woken,
            st.deinterlaced > p.deinterlaced ? (st.deinterlace_time - p.deinterlace_time) * 1000 / (st.deinterlaced - p.deinterlaced) : 0.0,
            S.log_update_us / 1000.0, S.ov_waited - p_waited, S.ov_replaced - p_replaced);
+#ifdef REEL_EGL
+        if (gp.vid && gp.images) {        /* GPU presentation: from the decoder's memory, or uploaded */
+            static FFEGLVideoCounts pc;
+            FFEGLVideoCounts c;
+            ffegl_video_counts(gp.vid, &c);
+            if (c.images < pc.images || c.uploads < pc.uploads)
+                memset(&pc, 0, sizeof(pc));
+            lg("  GPU: %u pictures from the decoder's memory, %u uploaded, %u images refused", c.images - pc.images,
+               c.uploads - pc.uploads, c.image_refusals - pc.image_refusals);
+            pc = c;
+        }
+#endif
         if (st.hb_cache_cleans < p.hb_cache_cleans || st.hb_convert_waits < p.hb_convert_waits || st.hb_skipped < p.hb_skipped)
             p.hb_cache_cleans = p.hb_cs_cache = p.hb_convert_waits = p.hb_cs_convert_wait = p.hb_skipped = 0;   /* (a new decoder) */
         if (st.hb_stats)                  /* the HEVC block's: pictures not done when due, conversions that waited */

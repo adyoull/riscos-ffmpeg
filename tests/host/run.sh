@@ -539,5 +539,14 @@ arm-linux-gnueabihf-gcc -O1 -g -marm -mno-unaligned-access -DVPUFW_NO_GZIP -I$TO
   "$TOP"/third_party/bzip2/{blocksort,bzlib,compress,crctable,decompress,huffman,randtable}.c \
   -L$S/lib -lavformat -lavcodec -lswresample -lavutil -lm -lpthread "$TOP/src-linuxarm/fake_acornssl.o" 2>/dev/null &&
   "$HERE/vpufw_test.sh" "$O/vpufw" || bad=1
+# ffegl_video's pictures read where the hardware decoder wrote them
+# (ffegl_video_use_images: riscos-mesa's EGL_RISCOS_image_memory_yuv), with
+# fake EGL and GL and a stand-in reelcore handing out 10 decoder blocks in turn
+echo "== ffegl_yuv_test (the decoder's pictures as EGL images: one a block, bound for each picture, held until the GPU's fence)"
+YCC="arm-linux-gnueabihf-gcc -O1 -g -marm -mno-unaligned-access -I$TOP/reelcore -I$TOP/ffegl -I$DEVKIT/include -I$S/include"
+$YCC -c "$TOP/ffegl/ffegl_video.c" -o "$O/ffegl_video_yuv.o" &&
+$YCC -c "$HERE/ffegl_yuv_test.c" -o "$O/ffegl_yuv_test.o" &&
+arm-linux-gnueabihf-gcc -o "$O/ffegl_yuv_test" "$O/ffegl_yuv_test.o" "$O/ffegl_video_yuv.o" -L$S/lib -lavutil -lm -lpthread &&
+  "$TOP/tests/qemu/aligntrap.sh" "$O/ffegl_yuv_test" 2>&1 | grep -v "refused as an EGL image" || bad=1
 "$HERE/mesa/run.sh" || bad=1
 exit $bad

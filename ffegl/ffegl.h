@@ -86,6 +86,28 @@ typedef struct FFEGLVideo FFEGLVideo;
 FFEGLVideo *ffegl_video_new(void);
 int ffegl_video_draw(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags);
 void ffegl_video_free(FFEGLVideo *g);
+/* The hardware decoder's pictures drawn from where it wrote them, with no
+   copy by the processor: where the EGL display dpy (an EGLDisplay) lists
+   riscos-mesa's EGL_RISCOS_image_memory_yuv (the ARMX6's GPU, with
+   EtnaRender's 2D core on) and the player was opened with
+   REELCORE_HW_YUV, each picture reelcore_hw_yuv describes is an EGLImage
+   over the decoder's block (one a block, made once), bound again for each
+   new picture, and held (reelcore_hold) until the GPU's fence after the
+   draw has passed. Anything else is uploaded as above. 1 if it will be
+   tried, 0 if this EGL or GL can't (uploads only). Call it once, after
+   ffegl_video_new, with the context current. */
+int ffegl_video_use_images(FFEGLVideo *g, void *dpy);
+/* Every picture still held let go (waiting for the GPU) and the images
+   destroyed: call it before reelcore_close of the player drawn (the
+   context current). ffegl_video_free does it too. */
+void ffegl_video_let_go(FFEGLVideo *g);
+/* How the pictures were drawn, for a log or a stats panel */
+typedef struct FFEGLVideoCounts {
+    unsigned images;            /* from the decoder's memory (EGL images) */
+    unsigned uploads;           /* uploaded as textures */
+    unsigned image_refusals;    /* images EGL refused (then uploads, until another player) */
+} FFEGLVideoCounts;
+void ffegl_video_counts(const FFEGLVideo *g, FFEGLVideoCounts *c);
 /* The shader's colour conversion, rgb = mat * (yuv - off), yuv in 0..1,
    mat column major, for colour REELCORE_YUV_709 and/or REELCORE_YUV_FULL
    (as reelcore_draw_yuv420 gives it). */

@@ -50,6 +50,8 @@ typedef struct ReelCore ReelCore;
 #define REELCORE_NO_HEVC_BLOCK 128 /* don't try the Pi 4's HEVC block (hevc_hwdec) for HEVC: decode on the ARM */
 #define REELCORE_HW_RGB    256  /* the program will use reelcore_draw_hw_start where it can: the ARMX6's VPU's
                                    pictures kept as its own buffers (zero copy), for the IPU to read */
+#define REELCORE_HW_YUV    512  /* the program will have a GPU read the decoder's own pictures (reelcore_hw_yuv):
+                                   the ARMX6's VPU's kept as its buffers (zero copy), as for REELCORE_HW_RGB */
 
 /* reelcore_update results */
 #define REELCORE_SAME_FRAME 0   /* nothing new to show */
@@ -454,6 +456,36 @@ int reelcore_draw_hw_busy(const ReelCore *v);   /* one under way */
 volatile const uint32_t *reelcore_draw_hw_pollword(const ReelCore *v);
 int reelcore_draw_hw_ready(ReelCore *v);         /* the current picture likely to go (none under way) */
 void reelcore_draw_hw_stop(ReelCore *v);         /* one under way abandoned (also at close) */
+
+/* The current picture where the hardware decoder wrote it, for a GPU to
+   read in place (riscos-mesa's EGL_RISCOS_image_memory_yuv): opened with
+   REELCORE_HW_YUV, the ARMX6's VPU (riscos-reelhwaccel's
+   hwvideo_frame_buffer). I420: Y, Cb and Cr at offset[] from base, pitch[]
+   bytes a row, in one block of size bytes (base 4 KB aligned, physically
+   contiguous, uncached unless cached). The decoder reuses its blocks for
+   later pictures; id changes only when other memory is put at base, so
+   key anything made over a block by (base, id), and read it again for
+   each new picture. w x h: the picture; colour: REELCORE_YUV_709 /
+   REELCORE_YUV_FULL, as reelcore_draw_yuv420 says. 0; AVERROR(EAGAIN) no
+   picture yet; AVERROR(ENOSYS) not one here (another decoder, a copied or
+   deinterlaced picture, the stats panel or subtitles over it): draw it
+   another way. */
+typedef struct ReelCoreHwYuv {
+    void *base;
+    unsigned size, id;
+    unsigned offset[3];
+    int pitch[3];
+    int w, h;
+    int colour;
+    int cached;
+} ReelCoreHwYuv;
+int reelcore_hw_yuv(ReelCore *v, ReelCoreHwYuv *y);
+/* The current picture kept, its decoder block not given a new picture,
+   until reelcore_let_go (while a GPU reads it: until its fence has
+   passed). NULL if there's none. Both on the program's own core (core 0),
+   and every one let go before reelcore_close. */
+void *reelcore_hold(ReelCore *v);
+void reelcore_let_go(void *held);
 
 /* Where reelcore_draw_pixels puts the picture in w x h with these flags:
    x, y (from the top left) and rw x rh; the rest is bars. 0, or
