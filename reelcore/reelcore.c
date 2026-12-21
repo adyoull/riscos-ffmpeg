@@ -141,6 +141,7 @@ typedef struct { const Layer *L; int x0, y0; double sx, sy; } Place;
 #define SUB_TRACKS  32
 #define SUB_MAX     8192               /* subtitle events kept */
 #define SUB_BITMAPS 8                  /* ... of them pictures (DVD, Blu-ray) */
+#define SPARE_PACKETS 16               /* packets kept for use again (not a malloc and free each) */
 typedef struct {
     double start, end;                 /* the picture's time (end: INFINITY = until the next) */
     char *text;                        /* Latin-1, lines apart by \n; or: */
@@ -253,6 +254,22 @@ struct ReelCore {
     int live_hold;                     /* ... waiting now (shown as buffering) */
     double latency;                    /* the device's own buffer, seconds */
     uint8_t *abuf, *mixbuf;
+    unsigned mixbuf_size;              /* (mixbuf: the sound at the volume set, SDL) */
+    uint8_t *scratch;                  /* reelcore_draw_yuv420's rows (av_fast_malloc) */
+    unsigned scratch_size;
+    AVPacket *spare_pkt[SPARE_PACKETS];   /* packets given back, used again (vpk/apk) */
+    int nspare_pkt;
+    uint64_t aud_added;                /* bytes given to aud_queue, in all */
+    double aq_q0;                      /* fill(): the sound queued when it last asked the device */
+    uint64_t aq_added0;                /* ... and aud_added then */
+    int aq_valid;
+    int64_t swr_in_rate, swr_in_fmt;   /* what v->swr was made for (swr_follow) */
+    AVChannelLayout swr_in_layout;
+    AVFrame *tempo_feed_frame;         /* tempo_feed's frame, used again */
+    unsigned sev_gen;                  /* changes when events are added or cleared (indices move) */
+    unsigned sub_first_gen;            /* sub_render: events before sub_first ended by sub_first_t */
+    int sub_first;
+    double sub_first_t;
     int abuf_size;
     int volume;                        /* 0..SDL_MIX_MAXVOLUME (mixed in: SDL) */
     double vol;                        /* 0..1, as set */
@@ -438,6 +455,7 @@ static void pan_forget(ReelCore *v);
 static void sub_close_track(ReelCore *v);
 static void sub_packet(ReelCore *v, AVPacket *pkt);
 static void sub_clear(ReelCore *v, int bitmaps_only);
+static void swr_made(ReelCore *v, int rate, int fmt, const AVChannelLayout *layout);
 static void sub_file_free(ReelCore *v);
 static void sub_file_feed(ReelCore *v, double pos);
 static void sub_setup(ReelCore *v);
@@ -677,11 +695,13 @@ static void aud_queue(ReelCore *v, const void *data, unsigned bytes)
         }
         memcpy(v->pend + v->pend_len, data, bytes);
         v->pend_len += bytes;
+        v->aud_added += bytes;
         ssb_push(v, 0);
         return;
     }
 #endif
-    SDL_QueueAudio(v->dev, data, bytes);
+    if (SDL_QueueAudio(v->dev, data, bytes) == 0)
+        v->aud_added += bytes;
 }
 
 /* The sound has all been decoded: play what's left. */
@@ -746,6 +766,23 @@ static void aud_close(ReelCore *v)
 static double queued_audio(const ReelCore *v)
 {
     return v->dev && !v->stalled ? aud_queued((ReelCore *)v) / (double)v->bytes_per_sec : 0;
+}
+
+/* queued_audio for fill(): the device asked once (with SharedSoundBuffer a
+   StreamManager_BufferStats SWI), then what was queued since added to it,
+   rather than a SWI for every packet (fill() sets aq_valid to 0 first).
+   What the device plays meanwhile, a few ms, isn't taken off: the next
+   update asks again. */
+static double queued_audio_est(ReelCore *v)
+{
+    if (!v->dev || v->stalled)
+        return 0;
+    if (!v->aq_valid) {
+        v->aq_q0 = queued_audio(v);
+        v->aq_added0 = v->aud_added;
+        v->aq_valid = 1;
+    }
+    return v->aq_q0 + (v->aud_added - v->aq_added0) / (double)v->bytes_per_sec;
 }
 
 /* The sound the device itself holds, not yet played. With SharedSoundBuffer
@@ -1209,6 +1246,7 @@ static int open_audio(ReelCore *v)
         v->dev = 0;
         return -1;
     }
+    swr_made(v, v->adec->sample_rate, v->adec->sample_fmt, &v->adec->ch_layout);
     return 0;
 }
 
@@ -2330,6 +2368,10 @@ void reelcore_close(ReelCore *v)
     av_free(v->net);
     av_free(v->title);
     swr_free(&v->swr);
+    av_channel_layout_uninit(&v->swr_in_layout);
+    while (v->nspare_pkt)
+        av_packet_free(&v->spare_pkt[--v->nspare_pkt]);
+    av_free(v->scratch);
     tempo_close(v);
     sws_freeContext(v->sws);
     sws_freeContext(v->sws1);
@@ -3604,12 +3646,13 @@ static void got_video(ReelCore *v, AVFrame *f)
 static void queue_sound(ReelCore *v, const uint8_t *data, int bytes)
 {
     if (v->volume < SDL_MIX_MAXVOLUME) {
-        uint8_t *m = av_mallocz(bytes);
-        if (m) {
-            SDL_MixAudioFormat(m, data, AUDIO_S16SYS, bytes, v->volume);
-            aud_queue(v, m, bytes);
-            av_free(m);
-        }
+        av_fast_malloc(&v->mixbuf, &v->mixbuf_size, bytes);   /* (kept: not a malloc for each frame) */
+        if (v->mixbuf) {
+            memset(v->mixbuf, 0, bytes);       /* (SDL mixes into it) */
+            SDL_MixAudioFormat(v->mixbuf, data, AUDIO_S16SYS, bytes, v->volume);
+            aud_queue(v, v->mixbuf, bytes);
+        } else
+            v->mixbuf_size = 0;
     } else
         aud_queue(v, data, bytes);
 }
@@ -3621,6 +3664,7 @@ static void tempo_close(ReelCore *v)
     avfilter_graph_free(&v->tempo);
     v->tempo_in = v->tempo_out = NULL;
     av_frame_free(&v->tempo_frame);
+    av_frame_free(&v->tempo_feed_frame);
 }
 
 /* A graph abuffer -> atempo=speed -> abuffersink for 16-bit stereo at
@@ -3665,7 +3709,7 @@ static void tempo_drain(ReelCore *v)
 
 static void tempo_feed(ReelCore *v, const uint8_t *data, int n)
 {
-    AVFrame *f = av_frame_alloc();
+    AVFrame *f = v->tempo_feed_frame ? v->tempo_feed_frame : (v->tempo_feed_frame = av_frame_alloc());
     AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
     if (!f)
         return;
@@ -3675,10 +3719,10 @@ static void tempo_feed(ReelCore *v, const uint8_t *data, int n)
     av_channel_layout_copy(&f->ch_layout, &stereo);
     if (av_frame_get_buffer(f, 0) >= 0) {
         memcpy(f->data[0], data, (size_t)n * 4);
-        if (av_buffersrc_add_frame(v->tempo_in, f) >= 0)
+        if (av_buffersrc_add_frame(v->tempo_in, f) >= 0)   /* (takes the data: f left empty) */
             tempo_drain(v);
     }
-    av_frame_free(&f);
+    av_frame_unref(f);
 }
 
 /* The resampler made again when the sound changes part way (a DVB
@@ -3686,25 +3730,27 @@ static void tempo_feed(ReelCore *v, const uint8_t *data, int n)
    it was set up once, from the decoder at the start, and then read planes
    the frames didn't have, or played them at the wrong speed. 0, or -1
    (the frame can't be played). */
+/* What v->swr was made for, for swr_follow's look at each frame */
+static void swr_made(ReelCore *v, int rate, int fmt, const AVChannelLayout *layout)
+{
+    v->swr_in_rate = rate;
+    v->swr_in_fmt = fmt;
+    av_channel_layout_uninit(&v->swr_in_layout);
+    if (av_channel_layout_copy(&v->swr_in_layout, layout) < 0)
+        v->swr_in_rate = -1;               /* (no copy: made again at the next frame) */
+}
+
 static int swr_follow(ReelCore *v, const AVFrame *f)
 {
-    AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO, l = { 0 };
-    int64_t rate = 0, fmt = -1;
-    int same;
+    AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
     if (f->sample_rate <= 0 || f->ch_layout.nb_channels <= 0)
         return v->swr ? 0 : -1;            /* (nothing to go on: as it is) */
     if (!v->swr && f->sample_rate == v->swr_bad[0] && f->format == v->swr_bad[1] &&
         f->ch_layout.nb_channels == v->swr_bad[2])
         return -1;                         /* (what failed last time: not tried again each frame) */
-    if (v->swr) {
-        if (av_opt_get_int(v->swr, "in_sample_rate", 0, &rate) < 0 || av_opt_get_int(v->swr, "in_sample_fmt", 0, &fmt) < 0 ||
-            av_opt_get_chlayout(v->swr, "in_chlayout", 0, &l) < 0)
-            return 0;
-        same = rate == f->sample_rate && fmt == f->format && !av_channel_layout_compare(&l, &f->ch_layout);
-        av_channel_layout_uninit(&l);
-        if (same)
-            return 0;
-    }
+    if (v->swr && v->swr_in_rate == f->sample_rate && v->swr_in_fmt == f->format &&
+        !av_channel_layout_compare(&v->swr_in_layout, &f->ch_layout))
+        return 0;                          /* (as made: swr_made, not av_opt_get each frame) */
     av_log(NULL, AV_LOG_VERBOSE, "reelcore: the sound changed to %d Hz, %d channels\n", f->sample_rate,
            f->ch_layout.nb_channels);
     if (swr_alloc_set_opts2(&v->swr, &stereo, AV_SAMPLE_FMT_S16, v->rate, &f->ch_layout, f->format, f->sample_rate, 0,
@@ -3715,6 +3761,7 @@ static int swr_follow(ReelCore *v, const AVFrame *f)
         v->swr_bad[2] = f->ch_layout.nb_channels;
         return -1;
     }
+    swr_made(v, f->sample_rate, f->format, &f->ch_layout);
     return 0;
 }
 
@@ -3753,6 +3800,25 @@ static void got_audio(ReelCore *v, AVFrame *f)
 
 /* ---- video packets waiting to be decoded ---- */
 
+/* A packet for the queues: one given back before, else a new one */
+static AVPacket *pkt_take(ReelCore *v)
+{
+    return v->nspare_pkt ? v->spare_pkt[--v->nspare_pkt] : av_packet_alloc();
+}
+
+/* A packet done with: emptied and kept for pkt_take (up to SPARE_PACKETS) */
+static void pkt_give_back(ReelCore *v, AVPacket **p)
+{
+    if (!*p)
+        return;
+    av_packet_unref(*p);
+    if (v->nspare_pkt < SPARE_PACKETS) {
+        v->spare_pkt[v->nspare_pkt++] = *p;
+        *p = NULL;
+    } else
+        av_packet_free(p);
+}
+
 static int vpk_push(ReelCore *v, AVPacket *pkt)
 {
     AVPacket *p;
@@ -3768,7 +3834,7 @@ static int vpk_push(ReelCore *v, AVPacket *pkt)
         v->vpk_cap = cap;
         v->vpk_head = 0;
     }
-    if (!(p = av_packet_alloc()))
+    if (!(p = pkt_take(v)))
         return -1;
     av_packet_move_ref(p, pkt);
     v->vpk[(v->vpk_head + v->vpk_n) % v->vpk_cap] = p;
@@ -3802,7 +3868,7 @@ static void vpk_clear(ReelCore *v)
 {
     AVPacket *p;
     while ((p = vpk_pop(v)) != NULL)
-        av_packet_free(&p);
+        pkt_give_back(v, &p);
     v->vpk_head = 0;
 }
 
@@ -3821,7 +3887,7 @@ static int apk_push(ReelCore *v, AVPacket *pkt)
         v->apk_cap = cap;
         v->apk_head = 0;
     }
-    if (!(p = av_packet_alloc()))
+    if (!(p = pkt_take(v)))
         return -1;
     av_packet_move_ref(p, pkt);
     v->apk[(v->apk_head + v->apk_n) % v->apk_cap] = p;
@@ -3846,7 +3912,7 @@ static void apk_clear(ReelCore *v)
 {
     AVPacket *p;
     while ((p = apk_pop(v)) != NULL)
-        av_packet_free(&p);
+        pkt_give_back(v, &p);
     v->apk_head = 0;
 }
 
@@ -3860,9 +3926,9 @@ static void audio_drain(ReelCore *v)
     AVPacket *p;
     if (!v->adec)
         return;
-    while (v->apk_n && (!v->dev || v->stalled || queued_audio(v) < v->ahead) && (p = apk_pop(v)) != NULL) {
+    while (v->apk_n && (!v->dev || v->stalled || queued_audio_est(v) < v->ahead) && (p = apk_pop(v)) != NULL) {
         decode(v, v->adec, p, 0);
-        av_packet_free(&p);
+        pkt_give_back(v, &p);
     }
     if (v->eof_demux && !v->apk_n && !v->aflushed) {
         v->aflushed = 1;
@@ -4079,7 +4145,8 @@ static void vc_drop(ReelCore *v)
    the decoder must skip: hevc_hwdec (devkit 0.2.11) leaves the block the
    non-reference pictures while behind (hb_skip), which catches up first
    where a stream has them. */
-static void slip_check(ReelCore *v, double now)
+/* 1 if it moved the clock (timer_set) */
+static int slip_check(ReelCore *v, double now)
 {
     int64_t t = av_gettime_relative();
     /* Behind: the picture on screen due more than two pictures ago (as
@@ -4095,7 +4162,7 @@ static void slip_check(ReelCore *v, double now)
         !v->cur || in_hand || now - v->cur_pts < late) {
         v->behind_since = 0;
         v->slip = 0;
-        return;
+        return 0;
     }
     if (!v->behind_since)
         v->behind_since = t;
@@ -4113,7 +4180,9 @@ static void slip_check(ReelCore *v, double now)
         v->slip = 0;
         v->behind_since = 0;
         vc_drop(v);
+        return 1;
     }
+    return 0;
 }
 
 /* With no sound to keep to, the timer ran on while the stream had nothing
@@ -4123,23 +4192,25 @@ static void slip_check(ReelCore *v, double now)
    clock stops by itself when the sound runs out; the timer is held the
    same way: while the stream has no packet yet and none is waiting to be
    decoded, it doesn't run past the newest picture there is. */
-static void timer_hold(ReelCore *v, double now)
+/* 1 if it moved the clock (timer_set) */
+static int timer_hold(ReelCore *v, double now)
 {
     double newest = v->qn ? v->qpts[v->qn - 1] : v->cur_pts;
     int dry = v->net_dry && !v->vpk_n && !v->eof_demux && !v->audio_clock && !v->paused && v->cur &&
               !v->need_first && v->seek_target < 0 && !v->bstep;
     if (!dry) {
         v->held = 0;
-        return;
+        return 0;
     }
     if (now <= newest)
-        return;
+        return 0;
     if (!v->held) {
         v->clock_holds++;
         av_log(NULL, AV_LOG_VERBOSE, "reelcore: nothing more read yet: the timer held at %.2f s\n", newest);
     }
     v->held = 1;
     timer_set(v, newest);
+    return 1;
 }
 
 /* The HEVC block decodes every picture it's given, so pictures given back
@@ -4299,9 +4370,10 @@ static void demux_ended(ReelCore *v, int ret)
 
 static void fill(ReelCore *v)
 {
+    v->aq_valid = 0;                       /* (queued_audio_est: the device asked again) */
     for (int budget = READ_BUDGET; budget > 0 && !v->eof_demux; budget--) {
         rgb_advance(v);
-        int need_a = v->dev && !v->stalled && queued_audio(v) < v->ahead && v->apk_n == 0;
+        int need_a = v->apk_n == 0 && queued_audio_est(v) < v->ahead && v->dev && !v->stalled;
         int need_v = v->qn < pics_wanted(v) && v->vpk_n == 0;
         int ret, kind;
         if (!need_a && !need_v)
@@ -4403,7 +4475,7 @@ static void fill(ReelCore *v)
                 break;
             }
             v->n_sent++;
-            av_packet_free(&p);
+            pkt_give_back(v, &p);
         } else if (v->eof_demux && !v->vflushed) {
             v->vflushed = 1;
             decode(v, v->vdec, NULL, 1);
@@ -4550,10 +4622,11 @@ int reelcore_update(ReelCore *v)
     if (v->paused)
         return REELCORE_SAME_FRAME;
 
-    now = clock_now(v);
-    slip_check(v, now);
-    timer_hold(v, clock_now(v));
-    now = clock_now(v);
+    now = clock_now(v);                    /* (with SharedSoundBuffer each read is a SWI: */
+    if (slip_check(v, now))                /*  again only when the clock was moved) */
+        now = clock_now(v);
+    if (timer_hold(v, now))
+        now = clock_now(v);
     v->clock_seen = now;
     if (v->qn && v->qpts[0] <= now + 0.005) {
         /* skip the frames that are already late: those whose next is due
@@ -5935,19 +6008,28 @@ static void sub_clear(ReelCore *v, int bitmaps_only)
     }
     v->sev_n = j;
     v->sub_key = 0;
+    v->sev_gen++;
 }
 
 /* Keeps an event (taking its text or bitmap), in order of start */
 static void sub_add(ReelCore *v, SubEvent *e)
 {
-    int i;
-    for (i = 0; i < v->sev_n; i++) {
+    int i, lo = 0, hi = v->sev_n;
+    while (lo < hi) {                         /* (sorted by start: the first within 1 ms of it) */
+        int mid = lo + (hi - lo) / 2;
+        if (v->sev[mid].start <= e->start - 0.001)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (i = lo; i < v->sev_n && v->sev[i].start < e->start + 0.001; i++) {
         SubEvent *o = &v->sev[i];
-        if (fabs(o->start - e->start) < 0.001 && e->text && o->text && !strcmp(o->text, e->text)) {
+        if (e->text && o->text && !strcmp(o->text, e->text)) {
             sub_event_free(e);                /* already have it (read again after a seek) */
             return;
         }
     }
+    v->sev_gen++;                             /* (indices move from here on) */
     if (e->rgba) {                            /* a picture subtitle ends the one before */
         for (i = 0; i < v->sev_n; i++)
             if (v->sev[i].rgba && v->sev[i].start < e->start && v->sev[i].end > e->start)
@@ -5973,11 +6055,11 @@ static void sub_add(ReelCore *v, SubEvent *e)
             v->sev_n--;
         }
     }
-    {
+    if (e->rgba) {
         int bitmaps = 0;                      /* only a few pictures are kept */
         for (i = 0; i < v->sev_n; i++)
             bitmaps += v->sev[i].rgba != NULL;
-        if (e->rgba && bitmaps >= SUB_BITMAPS)
+        if (bitmaps >= SUB_BITMAPS)
             for (i = 0; i < v->sev_n; i++)
                 if (v->sev[i].rgba) {
                     sub_event_free(&v->sev[i]);
@@ -6320,7 +6402,17 @@ static void sub_render(ReelCore *v, int dw, int dh)
     t = v->cur_pts;
     key = sub_mix(sub_mix(key, dw), dh);
     text[0] = 0;
-    for (int i = 0; i < v->sev_n && v->sev[i].start <= t + 0.001; i++) {
+    /* the events before sub_first had all ended by sub_first_t: from there,
+       not from 0, while the picture's time goes on and none are added
+       (a film's 2000 cues looked through on every picture otherwise) */
+    if (v->sub_first_gen != v->sev_gen || t < v->sub_first_t || v->sub_first > v->sev_n) {
+        v->sub_first = 0;
+        v->sub_first_gen = v->sev_gen;
+    }
+    while (v->sub_first < v->sev_n && t >= sub_end(v, v->sub_first) && v->sev[v->sub_first].start <= t + 0.001)
+        v->sub_first++;
+    v->sub_first_t = t;
+    for (int i = v->sub_first; i < v->sev_n && v->sev[i].start <= t + 0.001; i++) {
         if (t >= sub_end(v, i))
             continue;
         key = sub_mix(key, v->sev[i].id);
@@ -7467,6 +7559,7 @@ int reelcore_set_audio_track(ReelCore *v, int i)
     swr_free(&v->swr);
     v->adec = dec;
     v->swr = swr;
+    swr_made(v, dec->sample_rate, dec->sample_fmt, &dec->ch_layout);
     v->as = s;
     v->ast = actx(v)->streams[s];
     av_log(NULL, AV_LOG_VERBOSE, "reelcore: sound track %d (stream %d)\n", i + 1, s);
@@ -7638,6 +7731,18 @@ static int hw_bands(ReelCore *v, hevcdec *d, const hevcdec_frame *hf, uint8_t *c
 }
 #endif
 
+/* n bytes of v's scratch memory, kept between pictures (av_fast_malloc),
+   not a malloc and free for each; NULL if there's none */
+static uint8_t *scratch(ReelCore *v, size_t n)
+{
+    if (n > UINT_MAX)
+        return NULL;
+    av_fast_malloc(&v->scratch, &v->scratch_size, n);
+    if (!v->scratch)
+        v->scratch_size = 0;
+    return v->scratch;
+}
+
 int reelcore_draw_yuv420(ReelCore *v, uint8_t *const planes[3], const int pitch[3], int w, int h, int *colour)
 {
     AVFrame *f = v->cur;
@@ -7717,7 +7822,7 @@ int reelcore_draw_yuv420(ReelCore *v, uint8_t *const planes[3], const int pitch[
         (!half || (w * 4 > f->width && h * 4 > f->height))) {
         /* the decoder's own planes: row copies (the rows may be wider), or
            each output row the NEON average of two rows' 2x2 blocks */
-        uint8_t *tmp = nl || half ? av_malloc(w) : NULL;
+        uint8_t *tmp = nl || half ? scratch(v, w) : NULL;
         if ((nl || half) && !tmp)
             return AVERROR(ENOMEM);
         for (int p = 0; p < 3; p++) {
@@ -7740,13 +7845,12 @@ int reelcore_draw_yuv420(ReelCore *v, uint8_t *const planes[3], const int pitch[
                 memcpy(planes[p] + (size_t)y * pitch[p], touched ? tmp : src, pw);
             }
         }
-        av_free(tmp);
     } else if ((f->format == AV_PIX_FMT_YUV444P || f->format == AV_PIX_FMT_YUVJ444P) && half &&
                w * 4 > f->width && h * 4 > f->height) {
         /* 4:4:4 (a mastering profile, e.g. a 4K trailer) into a half-size
            overlay: luma halved once, colour halved twice, all NEON (swscale
            took 176 ms a picture for 3996x1730 on a Pi 4) */
-        uint8_t *tmp = av_malloc((size_t)w * 3);
+        uint8_t *tmp = scratch(v, (size_t)w * 3);
         if (!tmp)
             return AVERROR(ENOMEM);
         for (int p = 0; p < 3; p++) {
@@ -7764,7 +7868,6 @@ int reelcore_draw_yuv420(ReelCore *v, uint8_t *const planes[3], const int pitch[
                 memcpy(planes[p] + (size_t)y * pitch[p], tmp, pw);
             }
         }
-        av_free(tmp);
     } else {
         /* anything else (10-bit, 4:2:2, 4:4:4, ... or 8K): to 4:2:0 at w x h
            (the same size: each pixel as it is; smaller: averaged) */

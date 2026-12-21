@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <andrewyoull86@gmail.com>
+Date: Mon, 21 Dec 2026 23:00:00 +0000
+Subject: [PATCH] hevc: whole-sample bi-prediction 4 wide in NEON; the weighted-prediction flag once a slice
+
+pel_bi_pixels_neon (patch 0029) does 4 samples at a time too (chroma's 4
+and 6 wide, 12's last 4), loading and storing a byte lane at a time so
+nothing past the block is read and nothing is unaligned. The four motion
+compensation functions read a flag worked out once in the slice header
+instead of working it out for every prediction block.
+
+---
+diff --git a/libavcodec/arm/hevcdsp_init_neon.c b/libavcodec/arm/hevcdsp_init_neon.c
+--- a/libavcodec/arm/hevcdsp_init_neon.c
++++ b/libavcodec/arm/hevcdsp_init_neon.c
+@@ -300,9 +300,11 @@
+    put_hevc_epel_bi [x][0][0], luma and chroma): each sample is
+    ((src << 6) + src2 + 64) >> 7, clipped to 8 bits, as the C's
+    put_hevc_pel_bi_pixels, which did it a sample at a time (11% of an 8-bit
+-   1080p HEVC decode). 16 and 8 at a time; the rest (widths 2, 4 and 6,
+-   and 12's last 4) as the C does. The sum can pass 32767 (255 << 6 plus a
+-   large src2): the add saturates, which clips to 255 all the same. */
++   1080p HEVC decode). 16, 8 and 4 at a time (4: chroma's 4 and 6 wide,
++   12's last 4; loaded and stored a byte lane at a time, so nothing is read
++   past the block and no access is unaligned); the rest (2, 6's last 2) as
++   the C does. The sum can pass 32767 (255 << 6 plus a large src2): the add
++   saturates, which clips to 255 all the same. */
+ static void pel_bi_pixels_neon(uint8_t *dst, ptrdiff_t dststride, uint8_t *src, ptrdiff_t srcstride,
+                                int16_t *src2, int height, intptr_t mx, intptr_t my, int width)
+ {
+@@ -318,6 +320,21 @@
+             int16x8_t v = vqaddq_s16(vreinterpretq_s16_u16(vshll_n_u8(vld1_u8(src + x), 6)), vld1q_s16(src2 + x));
+             vst1_u8(dst + x, vqrshrun_n_s16(v, 7));
+         }
++        if (x + 4 <= width) {
++            uint8x8_t s = vdup_n_u8(0), o;
++            int16x4_t v;
++            s = vld1_lane_u8(src + x, s, 0);
++            s = vld1_lane_u8(src + x + 1, s, 1);
++            s = vld1_lane_u8(src + x + 2, s, 2);
++            s = vld1_lane_u8(src + x + 3, s, 3);
++            v = vqadd_s16(vreinterpret_s16_u16(vget_low_u16(vshll_n_u8(s, 6))), vld1_s16(src2 + x));
++            o = vqrshrun_n_s16(vcombine_s16(v, v), 7);
++            vst1_lane_u8(dst + x, o, 0);
++            vst1_lane_u8(dst + x + 1, o, 1);
++            vst1_lane_u8(dst + x + 2, o, 2);
++            vst1_lane_u8(dst + x + 3, o, 3);
++            x += 4;
++        }
+         for (; x < width; x++)
+             dst[x] = av_clip_uint8(((src[x] << 6) + src2[x] + 64) >> 7);
+         src  += srcstride;
+diff --git a/libavcodec/hevcdec.c b/libavcodec/hevcdec.c
+--- a/libavcodec/hevcdec.c
++++ b/libavcodec/hevcdec.c
+@@ -867,6 +867,11 @@
+             }
+         }
+ 
++        /* RISC OS: worked out here, not for every prediction block */
++        sh->weighted = ((s->ps.pps->weighted_pred_flag   && sh->slice_type == HEVC_SLICE_P) ||
++                        (s->ps.pps->weighted_bipred_flag && sh->slice_type == HEVC_SLICE_B)) &&
++                       !sh->default_weights;
++
+         sh->slice_qp_delta = get_se_golomb(gb);
+ 
+         if (s->ps.pps->pic_slice_level_chroma_qp_offsets_present_flag) {
+@@ -1536,9 +1541,7 @@
+     int pic_height       = s->ps.sps->height;
+     int mx               = mv->x & 3;
+     int my               = mv->y & 3;
+-    int weight_flag      = ((s->sh.slice_type == HEVC_SLICE_P && s->ps.pps->weighted_pred_flag) ||
+-                            (s->sh.slice_type == HEVC_SLICE_B && s->ps.pps->weighted_bipred_flag)) &&
+-                           !s->sh.default_weights;
++    int weight_flag      = s->sh.weighted;       /* (worked out once a slice: hls_slice_header) */
+     int idx              = hevc_pel_weight[block_w];
+ 
+     x_off += mv->x >> 2;
+@@ -1601,9 +1604,7 @@
+     int my0              = mv0->y & 3;
+     int mx1              = mv1->x & 3;
+     int my1              = mv1->y & 3;
+-    int weight_flag      = ((s->sh.slice_type == HEVC_SLICE_P && s->ps.pps->weighted_pred_flag) ||
+-                            (s->sh.slice_type == HEVC_SLICE_B && s->ps.pps->weighted_bipred_flag)) &&
+-                           !s->sh.default_weights;
++    int weight_flag      = s->sh.weighted;       /* (worked out once a slice: hls_slice_header) */
+     int x_off0           = x_off + (mv0->x >> 2);
+     int y_off0           = y_off + (mv0->y >> 2);
+     int x_off1           = x_off + (mv1->x >> 2);
+@@ -1688,9 +1689,7 @@
+     int pic_width        = s->ps.sps->width >> s->ps.sps->hshift[1];
+     int pic_height       = s->ps.sps->height >> s->ps.sps->vshift[1];
+     const Mv *mv         = &current_mv->mv[reflist];
+-    int weight_flag      = ((s->sh.slice_type == HEVC_SLICE_P && s->ps.pps->weighted_pred_flag) ||
+-                            (s->sh.slice_type == HEVC_SLICE_B && s->ps.pps->weighted_bipred_flag)) &&
+-                           !s->sh.default_weights;
++    int weight_flag      = s->sh.weighted;       /* (worked out once a slice: hls_slice_header) */
+     int idx              = hevc_pel_weight[block_w];
+     int hshift           = s->ps.sps->hshift[1];
+     int vshift           = s->ps.sps->vshift[1];
+@@ -1756,9 +1755,7 @@
+     uint8_t *src2        = ref1->data[cidx+1];
+     ptrdiff_t src1stride = ref0->linesize[cidx+1];
+     ptrdiff_t src2stride = ref1->linesize[cidx+1];
+-    int weight_flag      = ((s->sh.slice_type == HEVC_SLICE_P && s->ps.pps->weighted_pred_flag) ||
+-                            (s->sh.slice_type == HEVC_SLICE_B && s->ps.pps->weighted_bipred_flag)) &&
+-                           !s->sh.default_weights;
++    int weight_flag      = s->sh.weighted;       /* (worked out once a slice: hls_slice_header) */
+     int pic_width        = s->ps.sps->width >> s->ps.sps->hshift[1];
+     int pic_height       = s->ps.sps->height >> s->ps.sps->vshift[1];
+     Mv *mv0              = &current_mv->mv[0];
+diff --git a/libavcodec/hevcdec.h b/libavcodec/hevcdec.h
+--- a/libavcodec/hevcdec.h
++++ b/libavcodec/hevcdec.h
+@@ -306,6 +306,7 @@
+ 
+     uint8_t luma_log2_weight_denom;
+     uint8_t default_weights;   ///< RISC OS: every weight 1<<denom and offset 0, so plain prediction gives the same pictures
++    uint8_t weighted;          ///< RISC OS: weighted prediction for this slice (P/B with the PPS's flag, not default_weights)
+     int16_t chroma_log2_weight_denom;
+ 
+     int16_t luma_weight_l0[16];
+-- 
+2.43.0
+

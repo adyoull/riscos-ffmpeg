@@ -15,6 +15,20 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   31-40); the REELCORE_GPU_MAX variable (pixels) changes the limit. On a
   TRGB screen the GPU shows them too (IPU2 can't: swscale as before when
   the GPU doesn't).
+- **Faster in small ways (from reviews of the code):**
+  - reelcore: with SharedSoundBuffer, fewer StreamManager_BufferStats SWIs
+    (once per update to decide how much sound to decode, not once a packet;
+    the clock read again only when it was moved); packets used again
+    rather than a malloc and free for each; the resampler's input kept, not
+    asked for with av_opt_get each sound frame; one scratch buffer for the
+    overlay's rows, the volume and the speed filter, not one a frame;
+    subtitles looked through from the first not yet ended (and a file's
+    cues checked for doubles by binary search), not from the start.
+  - yadif (NEON): 6 instructions fewer each 8 pixels (patch 0035).
+  - The RGB32 scaler (NEON): no NEON-to-ARM register move each 8 pixels,
+    and a shorter U/V clip (patch 0035).
+  - HEVC: whole-sample bi-prediction 4 at a time in NEON, and the
+    weighted-prediction flag worked out once a slice (patch 0036).
 - **`-f egl` (FFmpeg's EGL output device):** the picture's rows start
   16-byte aligned (its left edge on a multiple of 4 pixels, at most 3 off
   centre), and bars above and below are cleared with one memset. ffegl's

@@ -188,6 +188,16 @@ int main(int argc, char **argv)
     text_at(v, 1.5, t, sizeof(t));
     CHECK(!strcmp(t, "Hello there"), "file, at 1.5 s: '%s'", t);
     compare(v, "file at 1.5 s", 1);
+    {   /* on to the next cue and back: the earlier one shows again (sub_render looks from
+           the first not yet ended, and from 0 again when the time goes back) */
+        char t2[256];
+        text_at(v, 3.6, t2, sizeof(t2));
+        reelcore_seek(v, 1.2);
+        seeked(v);
+        text_at(v, 1.5, t, sizeof(t));
+        CHECK(!strncmp(t2, "\xe2\x80\x9cQuoted", 9) && !strcmp(t, "Hello there"),
+              "file, at 3.6 s '%s', back at 1.5 s '%s'", t2, t);
+    }
     CHECK(reelcore_add_subtitle_file(v, "no/such/file.srt") < 0 && reelcore_subtitle_tracks(v) == 1,
           "a missing file isn't added");
     CHECK(reelcore_add_subtitle_file(v, argv[5]) == 1, "adding %s", argv[5]);
