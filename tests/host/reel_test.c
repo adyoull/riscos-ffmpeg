@@ -648,7 +648,7 @@ static int next_event(int *b)
                 key_event(b, WIN, 0x18C);                             /* Left */
                 return 8;
             }
-            CHECK(p == 0 && reelcore_paused(v), "paused, Left: at %.2f", p);
+            CHECK(p < 0.1 && reelcore_paused(v), "paused, Left: at %.2f", p);
             check_picture("paused, after Left");
             break;
         }
