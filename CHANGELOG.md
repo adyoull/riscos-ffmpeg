@@ -9,9 +9,8 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   h264_reelhw's new option `wait`, 1 unless set). At 1080p Reel spent
   960 ms of every second inside one call, waiting for the VPU, and the
   desktop had what was left. With `wait` 0 the decoder says "nothing yet"
-  and Reel looks again at the next null event, asleep a centisecond at a
-  time while two pictures or more are in hand. A step while paused still
-  waits. ffmpeg itself waits as before. (Also in the patch: a packet left
+  and Reel looks again at the next null event, asleep once it has enough
+  pictures in hand. A step while paused still waits. ffmpeg itself waits as before. (Also in the patch: a packet left
   in the bitstream filter when the end of the stream is sent isn't lost.)
 - **Fixed in Reel and reelcore (from a review of all the code):**
   - Sound missing from the file (a recording that lost some, sound that

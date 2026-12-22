@@ -1111,17 +1111,17 @@ int main(int argc, char **argv)
     CHECK(a.end && a.skip_spells > 0 && a.max_skip == 1 && a.shown > 0,
           "h264_reelhw on coda, slow: end %d, %u skip spells, skip level %d (want 1), %u shown", a.end, a.skip_spells,
           a.max_skip, a.shown);
-    /* ... not waited for: 20 ms a picture (720p), 40 ms between them */
-    vpu_run = 0.02;
+    /* ... not waited for: 30 ms a picture, 40 between them */
+    vpu_run = 0.03;
     sleeps = 1;
     looks = 0;
     play(argv[1], 0, &a);
-    printf("  h264_reelhw on coda, wait %d, 20 ms a picture: %u shown, %u late, end %d, %d looks\n", vpu_wait_opt, a.shown, a.late,
+    printf("  h264_reelhw on coda, wait %d, 30 ms a picture: %u shown, %u late, end %d, %d looks\n", vpu_wait_opt, a.shown, a.late,
            a.end, looks);
     CHECK(vpu_wait_opt == 0 && a.end && a.decoded == ref.decoded && a.shown + a.late == ref.shown + ref.late && a.late < 3 &&
           !fell_back, "wait 0: asked %d, end %d, %u decoded (%u), %u shown, %u late", vpu_wait_opt, a.end, a.decoded, ref.decoded,
           a.shown, a.late);
-    CHECK(looks < (int)a.decoded * 8, "wait 0: %d looks for %u pictures: no sleep between", looks, a.decoded);
+    CHECK(looks < (int)a.decoded * 6, "wait 0: %d looks for %u pictures: no sleep with enough in hand", looks, a.decoded);
     sleeps = 0;
     step_check(argv[1]);
     vpu_run = 0;

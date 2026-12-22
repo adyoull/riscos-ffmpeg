@@ -87,7 +87,6 @@ static void cur_changed(ReelCore *v);
 #define READ_BUDGET   64     /* packets read per reelcore_update at most */
 #define DECODE_BUDGET 8      /* video packets decoded per reelcore_update at most */
 #define VPU_CATCH_UP  0.05   /* seconds the ARMX6's VPU is fed back to back, behind (fill) */
-#define VPU_IN_HAND   2      /* pictures in hand with which it isn't looked at every null event (reelcore_idle_time) */
 #define VPK_MAX_BYTES (48 << 20)  /* video packets read ahead (for the sound) at most */
 #define LATE_SKIP     0.3    /* this far behind: skip decoding non-reference frames, */
 #define LATE_KEYS     1.5    /* this far: decode only keyframes, */
@@ -362,8 +361,6 @@ struct ReelCore {
     unsigned rect_size;
     int vmore;                         /* the video decoder has frames not taken yet (the queue was full, or at the
                                           end the VPU is still on them) */
-    int vpu_full;                      /* the ARMX6's VPU at work, and it can't take another packet: nothing to do
-                                          but look again (open_hw_h264's wait 0) */
     int64_t vc_drop;                   /* h264_vchiq's drop_before last set (INT64_MIN: off) */
     unsigned q_overflow;               /* pictures pushed out of a full queue (should never happen) */
     int auto_fast;                     /* too slow: deblocking off by itself (while fast is off) */
@@ -4083,7 +4080,7 @@ static int vc_room(const ReelCore *v)
 static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
 {
     if (video)
-        v->vmore = v->vpu_full = 0;
+        v->vmore = 0;
     for (;;) {
         int ret;
         rgb_advance(v);                    /* (the IPU's next tile started, while decoding goes on) */
@@ -4108,7 +4105,7 @@ static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
         }
         if (ret == AVERROR(EAGAIN)) {
             if (video && v->vc_vpu && v->vflushed)
-                v->vmore = v->vpu_full = 1;    /* (the end sent, the VPU not done: looked at again) */
+                v->vmore = 1;    /* (the end sent, the VPU not done: looked at again) */
             return 0;
         }
         if (ret < 0)
@@ -4145,11 +4142,9 @@ static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int vi
                 v->t_send += av_gettime_relative() - ts;
         }
     }
-    if (ret == AVERROR(EAGAIN) && (r == 2 || (r == 0 && video))) {
-        v->vpu_full = r == 0 && v->vc_vpu;
+    if (ret == AVERROR(EAGAIN) && (r == 2 || (r == 0 && video)))
         return 0;                          /* kept for later: the queue full, or the decoder's input
                                               still full after 16 tries (it was taken as sent, and lost) */
-    }
     if (!r && (ret >= 0 || ret == AVERROR_EOF || ret == AVERROR(EAGAIN)))
         r = receive_all(v, dec, video);
     else if (!r && ret < 0)
@@ -4653,7 +4648,7 @@ static void hw_fallback(ReelCore *v)
     avcodec_free_context(&v->vdec);
     v->vdec = c;
     v->vmore = 0;
-    v->vc = v->vc_vpu = v->vpu_full = v->hb = 0;
+    v->vc = v->vc_vpu = v->hb = 0;
     v->skipping = v->seek_skip = 0;        /* (hb_skip's: the new decoder skips nothing yet) */
     v->hb_wait = v->slip = 0;
     v->behind_since = 0;
@@ -4845,14 +4840,9 @@ static double reelcore_idle_time_play(ReelCore *v)
        the stats panel from 12-18 pictures a second to 9 (0.1.25-opt6) */
     if (v->hb_wait && v->qn && v->qpts[0] <= clock_now(v))
         return 0;                          /* (not after a slip, a seek, a pause: none due then) */
-    /* the ARMX6's VPU busy, with pictures in hand: a centisecond asleep at a
-       time (with fewer it's looked at each null event, so that its next
-       picture is started as soon as one is done) */
-    if (v->vpu_full && v->qn >= VPU_IN_HAND) {
-        due = (v->qpts[0] - clock_now(v)) / v->speed;
-        return due < 0 ? 0 : FFMIN(due, 0.01);
-    }
-    /* pictures still to decode */
+    /* pictures still to decode (the ARMX6's VPU: looked at each null event, as
+       it goes on to its next picture only when one's taken; asleep a
+       centisecond at a time instead, it stood idle and less was in hand) */
     if (v->qn < pics_wanted(v) && (v->vpk_n || !v->eof_demux || !v->vflushed || v->vmore))
         return 0;
     /* the sound to top up (fill() keeps it at v->ahead) */
@@ -5167,7 +5157,7 @@ int reelcore_seek(ReelCore *v, double seconds)
     /* what was read and decoded from the old place */
     pre_stop(v);                           /* (nothing of the block's in use while it's flushed) */
     avcodec_flush_buffers(v->vdec);
-    v->vmore = v->vpu_full = 0;
+    v->vmore = 0;
     if (v->vc || v->hb)
         vc_drop(v);                        /* (the pictures before the seek's) */
     if (v->adec)
