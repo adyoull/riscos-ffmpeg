@@ -3,8 +3,16 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
-## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-19): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.48
+## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-22): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.57
 
+- **riscos-reelhwaccel devkit 0.2.57** (hwvideo 0.17, vcdec 0.4.20, hevcdec
+  0.1.23): on an ARMX6, an H.264 stream whose picture size goes up part way
+  (as a site changing quality) no longer has the VPU write past its picture
+  buffers, over other memory. The new size's pictures are now decoded.
+  Also: the VPU decodes the next picture while one is being shown
+  (ReelHWAccel's test: 14-22% more pictures at 1080p), 4K HEVC is halved
+  10-13% quicker on a Pi 4, and h264_reelhw has an `nv12` option (off by
+  default): NV12 frames where the decoder gives them (the Pi's VideoCore).
 - **riscos-crossdev 1.16 (UnixLib 5.0.3.14):** the release is built with
   it (the mwc test builds used 1.15-mwc1). `tools/check-unixlib.sh`
   checks its library (sha256 7e38ce19…). PThreadTicker is still 0.04.

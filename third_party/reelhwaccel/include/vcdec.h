@@ -44,7 +44,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCDEC_VERSION "0.4.16"
+#define VCDEC_VERSION "0.4.20"
 
 /* results */
 #define VCDEC_OK           0
@@ -85,6 +85,10 @@
                                        be taken down and set up again after such a format change, which
                                        vcdec doesn't do: on the Pi 4, a stream whose SPS gives its colours
                                        (BT.709) stopped there with no pictures (Reel). For tests only */
+#define VCDEC_OUT_NV12     16384u   /* (0.4.17) pictures as NV12: Y, then U and V interleaved (UV) at half height,
+                                       a row of UV as wide as a row of Y. vcdec_receive_hold then gives the UV
+                                       plane as planes[1] and NULL as planes[2] (VCDEC_PIC_NV12 says so);
+                                       vcdec_receive still gives I420. For GPUs that read NV12 (the Pi 4's TFU) */
 #define VCDEC_NO_DIRECT      512u   /* (0.4.5) no direct output: every picture by bulk transfer,
                                        as before 0.4.5 */
 
@@ -95,6 +99,7 @@
 /* vcdec_picture.flags */
 #define VCDEC_PIC_KEYFRAME      1u
 #define VCDEC_PIC_DISCONTINUITY 2u
+#define VCDEC_PIC_NV12          4u   /* (0.4.17) a held picture is NV12 (VCDEC_OUT_NV12) */
 
 typedef struct vcdec vcdec;
 typedef struct vcdec_hold vcdec_hold;
@@ -198,6 +203,26 @@ int vcdec_receive_hold(vcdec *d, vcdec_picture *pic, uint8_t *planes[3], int str
    sends nothing to the decoder, but isn't safe against the other calls
    from another thread. */
 void vcdec_release(vcdec_hold *hold);
+
+/* (0.4.17) Where a held picture's buffer is, for a program that hands it to
+   other hardware (a GPU's import): the whole buffer, base page aligned and
+   size whole pages, physically contiguous from phys and page-locked (a
+   Physical Memory Pool), user readable; cacheable unless VCDEC_OUT_UNCACHED
+   (the ARM never writes it: the VideoCore does, and vcdec has invalidated it
+   for the ARM's reads). The buffer is reused for later pictures and may be
+   given back and remade: id differs for every one made, so key anything made
+   over it by (base, id). The planes are where vcdec_receive_hold said, inside
+   it. VCDEC_OK, VCDEC_EINVAL (not held), or VCDEC_UNSUPPORTED (its buffer is
+   PCI memory, not a pool). */
+typedef struct {
+    void *base;
+    uint32_t size, phys, id;
+    int cached;
+} vcdec_buffer;
+int vcdec_hold_buffer(const vcdec_hold *hold, vcdec_buffer *b);
+/* (0.4.19) fn(base) called just before one of the output pools vcdec_hold_buffer describes is freed (hwvideo: a GPU's
+   import of it let go first); NULL for none. One for the program */
+void vcdec_set_pool_freeing(void (*fn)(void *base));
 
 /* Everything sent so far forgotten, and every picture not yet taken
    dropped (a seek): then send from a keyframe. After an EOS, the decoder is
