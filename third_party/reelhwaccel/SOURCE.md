@@ -15,8 +15,8 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
 - Devkit 0.2.57, `riscos-reelhwaccel-devkit-0.2.57.tgz` (sha256
-  04374f4aa4458de26e0d59a6aaf87be173661ecc3545c57db67785883ecf97ea, dist/r110):
-  hwvideo 0.17: a stream whose picture size goes up part way no longer has
+  04374f4aa4458de26e0d59a6aaf87be173661ecc3545c57db67785883ecf97ea, dist/r110),
+  in riscos26 and Reel 0.1.33: hwvideo 0.17: a stream whose picture size goes up part way no longer has
   the ARMX6's VPU write past its picture buffers (every devkit before it
   does: don't go back); the VPU decodes the next picture while one is
   shown (0.2.56); 4K HEVC halved quicker (hevcdec 0.1.23), vcdec 0.4.20
@@ -50,7 +50,7 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   only I420 buffers for a GPU (`reelcore_hw_yuv`).
 - Devkit 0.2.48, `riscos-reelhwaccel-devkit-0.2.48.tgz` (sha256
   ab0f04e2d57d8f687d42c1c00c72b59773fc023d2bdca2fd5c80382f03c461d3, dist/r96,
-  release v0.2.48), in riscos26 and Reel 0.1.33: hwvideo 0.10, vcdec 0.4.16,
+  release v0.2.48): hwvideo 0.10, vcdec 0.4.16,
   vcenc 0.1.10, hevcdec 0.1.21. The decoders are core 0's, said and checked:
   with MWC, a call that would touch the hardware from a worker core is
   refused (EINVAL, "called on an MWC worker core") instead of faulting, and

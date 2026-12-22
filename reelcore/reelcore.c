@@ -155,8 +155,11 @@ typedef struct { int stream; char *path; } SubTrack;   /* the file's stream, or 
    than IPU2 up to 720p, and for bigger pictures when the height isn't
    changed: another height takes the GC320 a second pass over the picture
    (EtnaRender's times at 1080p: 15.5 ms at its own size, 28.6 to 1440x810;
-   IPU2's 44 and 28-33). Bigger pictures shown at another height go to
-   IPU2. REELCORE_GPU_MAX (pixels) changes the limit. */
+   IPU2's 44 and 28-33). In Reel, the VPU decoding meanwhile, 1080p30
+   full screen took 38-48 ms a picture by the GPU and 45-60 by IPU2, and to
+   1440x810 57-63 and 38-47 (EtnaRender 0.35, 22 Dec). Bigger pictures
+   shown at another height go to IPU2. REELCORE_GPU_MAX (pixels) changes
+   the limit. */
 #define GPU_MAX_PIXELS (1280L * 720)
 /* Neither the GPU nor IPU2 took a picture (on a TRGB screen IPU2 can't: it
    writes TBGR), so hwvideo's ARM way showed it: nearest pixel, and slower

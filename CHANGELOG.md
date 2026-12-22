@@ -5,12 +5,6 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
-- **riscos-reelhwaccel devkit 0.2.57** (hwvideo 0.17): on an ARMX6, an H.264
-  stream whose picture size goes up part way (as a site changing quality)
-  no longer has the VPU write past its picture buffers, over other memory.
-  The new size's pictures are now decoded. Also: the VPU decodes the next
-  picture while one is being shown (ReelHWAccel's test: 14-22% more
-  pictures at 1080p), and 4K HEVC is halved 10-13% quicker on a Pi 4.
 - **Reel on the ARMX6: the VPU's pictures shown by the GPU** (riscos-reelhwaccel
   devkit 0.2.52's `hwvideo_frame_show`). The GC320 converts and scales the
   VPU's own picture straight onto the screen, through RISC3D's YUV present,
@@ -52,17 +46,6 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   for the window's surface: each present is waited for at the next, so the
   GPU shows one picture while the next is decoded. `ReelEGL$PresentLate 0`
   leaves them off; older !MesaLibs ignore it.
-- **riscos-reelhwaccel devkit 0.2.51** (hwvideo 0.12): h264_reelhw has an
-  `nv12` option (off by default): NV12 frames where the decoder gives them
-  (the Pi's VideoCore), yuv420p elsewhere; each frame's `format` says
-  which. Nothing else changes; Reel doesn't ask for NV12 yet.
-- **riscos-reelhwaccel devkit 0.2.50** (hwvideo 0.11, vcdec 0.4.18,
-  hevcdec 0.1.22): the VideoCore gives NV12 on request, and
-  `hwvideo_frame_buffer` describes the Pi's frames too (their layout:
-  reelcore takes I420 only for now). vcdec sets its output port again when
-  a format change's crop differs (a decoder opened at a rounded size got
-  no pictures; FFmpeg passes the stream's own size, so it wasn't
-  affected). The patches are unchanged.
 - **ReelEGL: pictures that fill the window presented by EGL itself**
   (riscos-mesa 20.3.5-32test14's `eglPresentImageRISCOS`): on an ARMX6 the
   GC320 puts the VPU's picture straight into the screen, with no GL draw
@@ -94,8 +77,16 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     picture described in place, held, refused with the panel or an
     undescribed buffer, and not without the flag (mutation-checked).
 
-## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-19): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.48
+## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-22): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.57
 
+- **riscos-reelhwaccel devkit 0.2.57** (hwvideo 0.17, vcdec 0.4.20, hevcdec
+  0.1.23): on an ARMX6, an H.264 stream whose picture size goes up part way
+  (as a site changing quality) no longer has the VPU write past its picture
+  buffers, over other memory. The new size's pictures are now decoded.
+  Also: the VPU decodes the next picture while one is being shown
+  (ReelHWAccel's test: 14-22% more pictures at 1080p), 4K HEVC is halved
+  10-13% quicker on a Pi 4, and h264_reelhw has an `nv12` option (off by
+  default): NV12 frames where the decoder gives them (the Pi's VideoCore).
 - **riscos-crossdev 1.16 (UnixLib 5.0.3.14):** the release is built with
   it (the mwc test builds used 1.15-mwc1). `tools/check-unixlib.sh`
   checks its library (sha256 7e38ce19…). PThreadTicker is still 0.04.
