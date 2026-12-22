@@ -1121,7 +1121,7 @@ int main(int argc, char **argv)
             CHECK(zero_copy == -1 && out_buffers > 6, "show: zero_copy %d (want it not asked: zero copy), out_buffers %d",
                   zero_copy, out_buffers);
             CHECK(!reelcore_draw_hw_pollword(v), "show: a word given with none under way");
-            CHECK(s1 == 0 && busy1 && s2 == AVERROR(EBUSY) && p1 == 0 && p2 == 0 && p3 == 1 && !reelcore_draw_hw_busy(v),
+            CHECK(s1 == 0 && busy1 == REELCORE_HW_WAY_IPU2 && s2 == AVERROR(EBUSY) && p1 == 0 && p2 == 0 && p3 == 1 && !reelcore_draw_hw_busy(v),
                   "show: start %d busy %d, again %d, polls %d %d %d", s1, busy1, s2, p1, p2, p3);
             CHECK(rgb_w % 8 == 0 && rgb_h % 2 == 0 && rgb_w > rw - 9 && rgb_w <= rw && rgb_h >= rh - 1 &&
                   rgb_scaled_w == rgb_w && rgb_scaled_h == rgb_h && inside && black,
@@ -1169,6 +1169,45 @@ int main(int argc, char **argv)
                       "show, TRGB: start %d (flags %u: want IPU2 left out), by the ARM %d, then %d (want refused for "
                       "2 s), then %d", t1, how1, t2, t3, t4);
             }
+            /* an ordinary screen with IPU2 refusing too: the ARM's way
+               (slower than swscale) once, then not for 2 s, 4 s ... 32 s;
+               from the start again once a better way has been taken */
+            {
+                int wait[6];
+                for (int k = 0; k < 3; k++) {
+                    double t;
+                    fake_way = k == 2 ? HWVIDEO_SHOW_IPU2 : HWVIDEO_SHOW_CPU;
+                    reelcore_draw_hw_start(v, dst, PITCH, SX, SY, W, H, 0, REELCORE_NO_BORDERS);
+                    while (reelcore_draw_hw_poll(v) == 0)
+                        ;
+                    t = fake_time;
+                    fake_way = HWVIDEO_SHOW_IPU2;
+                    while (reelcore_draw_hw_start(v, dst, PITCH, SX, SY, W, H, 0, REELCORE_NO_BORDERS) == AVERROR(ENOSYS) &&
+                           fake_time - t < 60)
+                        fake_time += 0.5;
+                    wait[k] = (int)(fake_time - t + 0.5);
+                    while (reelcore_draw_hw_poll(v) == 0)
+                        ;
+                }
+                printf("  ... only the ARM's way: swscale for %d s, a better way then: %d s\n", wait[0], wait[2]);
+                CHECK(wait[0] == 2 && wait[1] == 2 && !wait[2], "show by the ARM: swscale for %d s, then (IPU2 taken "
+                      "since) %d s (want 2, 2), after IPU2 %d s (want 0)", wait[0], wait[1], wait[2]);
+                fake_way = HWVIDEO_SHOW_CPU;        /* in a row: 2, 4, 8, 16, 32, 32 */
+                for (int k = 0; k < 6; k++) {
+                    double t = fake_time;
+                    while (reelcore_draw_hw_start(v, dst, PITCH, SX, SY, W, H, 0, REELCORE_NO_BORDERS) == AVERROR(ENOSYS) &&
+                           fake_time - t < 60)
+                        fake_time += 0.5;
+                    wait[k] = (int)(fake_time - t + 0.5);
+                    while (reelcore_draw_hw_poll(v) == 0)
+                        ;
+                }
+                CHECK(wait[0] == 0 && wait[1] == 2 && wait[2] == 4 && wait[3] == 8 && wait[4] == 16 && wait[5] == 32,
+                      "show by the ARM in a row: waited %d %d %d %d %d %d s (want 0 2 4 8 16 32)", wait[0], wait[1],
+                      wait[2], wait[3], wait[4], wait[5]);
+                fake_way = HWVIDEO_SHOW_GPU;
+                fake_time += 40;
+            }
             /* one under way at the close: finished first */
             rgb_waits = 0;
             s1 = reelcore_draw_hw_start(v, dst, PITCH, SX, SY, W, H, 0, REELCORE_NO_BORDERS);
@@ -1191,8 +1230,8 @@ int main(int argc, char **argv)
             fake_time += 0.01;
         }
         if (v && got) {
-            int s1 = reelcore_draw_hw_start(v, dst, PITCH, SX, SY, W, H, 0, REELCORE_NO_BORDERS), s2;
-            unsigned how1 = rgb_how;
+            int s1 = reelcore_draw_hw_start(v, dst, PITCH, SX, SY, W, H, 0, REELCORE_NO_BORDERS), s2, s3, fw, fh;
+            unsigned how1 = rgb_how, how3;
             while (reelcore_draw_hw_poll(v) == 0)
                 ;
             s2 = reelcore_draw_hw_start(v, dst, PITCH, SX, SY, W, H, 1, REELCORE_NO_BORDERS);
@@ -1200,6 +1239,14 @@ int main(int argc, char **argv)
             CHECK(s1 == 0 && (how1 & HWVIDEO_SHOW_NO_GPU) && !(how1 & HWVIDEO_SHOW_NO_IPU) && s2 == AVERROR(ENOSYS),
                   "show over REELCORE_GPU_MAX: start %d, flags %u (want the GPU left out), TRGB %d (want ENOSYS)", s1,
                   how1, s2);
+            /* ... but at its own height the GPU's, TRGB too */
+            reelcore_frame_size(v, &fw, &fh);
+            s3 = reelcore_draw_hw_start(v, dst, PITCH, SX, SY, W, fh, 1, REELCORE_NO_BORDERS);
+            how3 = rgb_how;
+            while (reelcore_draw_hw_poll(v) == 0)
+                ;
+            CHECK(s3 == 0 && !(how3 & HWVIDEO_SHOW_NO_GPU) && rgb_h == fh, "show over REELCORE_GPU_MAX at its own "
+                  "height (%d, shown %d): start %d, flags %u (want the GPU allowed)", fh, rgb_h, s3, how3);
         } else
             CHECK(0, "show over REELCORE_GPU_MAX: no picture");
         if (v)

@@ -546,7 +546,7 @@ echo "== ffegl_yuv_test (the decoder's pictures as EGL images: one a block, boun
 YCC="arm-linux-gnueabihf-gcc -O1 -g -marm -mno-unaligned-access -I$TOP/reelcore -I$TOP/ffegl -I$DEVKIT/include -I$S/include"
 $YCC -c "$TOP/ffegl/ffegl_video.c" -o "$O/ffegl_video_yuv.o" &&
 $YCC -c "$HERE/ffegl_yuv_test.c" -o "$O/ffegl_yuv_test.o" &&
-arm-linux-gnueabihf-gcc -o "$O/ffegl_yuv_test" "$O/ffegl_yuv_test.o" "$O/ffegl_video_yuv.o" -L$S/lib -lavutil -lm -lpthread &&
+arm-linux-gnueabihf-gcc -Wl,--wrap=av_gettime_relative -o "$O/ffegl_yuv_test" "$O/ffegl_yuv_test.o" "$O/ffegl_video_yuv.o" -L$S/lib -lavutil -lm -lpthread &&
   "$TOP/tests/qemu/aligntrap.sh" "$O/ffegl_yuv_test" 2>&1 | grep -v "refused as an EGL image" || bad=1
 "$HERE/mesa/run.sh" || bad=1
 exit $bad

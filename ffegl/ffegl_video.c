@@ -28,6 +28,7 @@
 #include "libavutil/error.h"
 #include "libavutil/log.h"
 #include "libavutil/mem.h"
+#include "libavutil/time.h"
 #include "ffegl.h"
 
 /* Frames bigger than this are halved (once or more, as for the overlay)
@@ -38,6 +39,7 @@
 
 #define FFV_IMAGES 16                   /* images kept: one a decoder block (the VPU has about 10) */
 #define FFV_HELD 4                      /* pictures drawn whose fences haven't passed yet */
+#define FFV_PRESENT_RETRY 2000000        /* a refused present asked for again after this long (us) */
 #define FFV_FOURCC_YU12 0x32315559      /* DRM_FORMAT_YUV420: 'Y' 'U' '1' '2' */
 
 /* riscos-mesa's eglPresentImageRISCOS (20.3.5-32test13): a YUV image shown
@@ -72,7 +74,8 @@ struct FFEGLVideo {
     PFNEGLDESTROYSYNCKHRPROC destroy_sync;
     PFNEGLCLIENTWAITSYNCKHRPROC wait_sync;
     FFVPresentImage present_image;   /* (NULL: none, the GL draw always) */
-    EGLSurface present_refused;         /* the surface it was last refused for (tried again on another) */
+    EGLSurface present_refused;         /* the surface it was last refused for ... */
+    int64_t present_retry;              /* ... tried again there from this time (us), on another at once */
     void *shown;                        /* the picture last presented: held while redraws may show it again */
     void *replaced;                     /* the one presented before a GL frame: held until the next draw, as
                                            with late presents (EGL_PRESENT_LATE_RISCOS) it can be read until
@@ -85,7 +88,8 @@ struct FFEGLVideo {
     FFVHeld held[FFV_HELD];             /* oldest first */
     int nheld;
     ReelCore *v;                        /* the player the images and held pictures are from */
-    int refused;                        /* an image refused for this player: uploads until the next */
+    int size[2];                        /* the decoder's pictures' size, as last described */
+    int refused;                        /* an image refused for this player and size: uploads until another */
     FFEGLVideoCounts counts;
 };
 
@@ -279,13 +283,6 @@ static void let_go(void **held)
     }
 }
 
-/* the picture last presented let go: another is presented now (the call
-   returned, so with late presents the last present has too) */
-static void let_go_shown(FFEGLVideo *g)
-{
-    let_go(&g->shown);
-}
-
 /* a GL frame drawn instead: the picture last presented let go at the next
    draw, after the program's swap (g->replaced is already let go there) */
 static void replace_shown(FFEGLVideo *g)
@@ -296,15 +293,17 @@ static void replace_shown(FFEGLVideo *g)
     }
 }
 
+/* every image destroyed and every picture let go, in that order: a late
+   present still reading one is waited for by eglDestroyImageKHR */
 static void forget_images(FFEGLVideo *g)
 {
     while (let_go_oldest(g, 1))
         ;
-    let_go(&g->shown);
-    let_go(&g->replaced);
     for (int i = 0; i < g->nimg; i++)
         g->destroy_image(g->dpy, g->img[i].img);
     g->nimg = 0;
+    let_go(&g->shown);
+    let_go(&g->replaced);
     g->refused = 0;
 }
 
@@ -449,11 +448,17 @@ static int draw_image(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
     }
     while (let_go_oldest(g, 0))                 /* (those the GPU has finished with) */
         ;
-    if (g->refused)
-        return AVERROR(ENOSYS);
     memset(&y, 0, sizeof(y));
     if ((r = reelcore_hw_yuv(v, &y)) < 0)
         return r;
+    if (y.w != g->size[0] || y.h != g->size[1]) {   /* (the stream's size changed: the decoder may have made its
+                                                        blocks again, so none of the images is any use) */
+        forget_images(g);
+        g->size[0] = y.w;
+        g->size[1] = y.h;
+    }
+    if (g->refused)
+        return AVERROR(ENOSYS);
     if (reelcore_place(v, sw, sh, flags, &x, &yy, &rw, &rh) < 0)
         return AVERROR(EAGAIN);
     if (!(img = image_for(g, &y))) {
@@ -467,15 +472,16 @@ static int draw_image(FFEGLVideo *g, ReelCore *v, int sw, int sh, int flags)
        ARMX6's GC320 straight into the screen): no GL draw, no copies */
     if (g->present_image && !x && !yy && rw == sw && rh == sh) {
         EGLSurface surf = eglGetCurrentSurface(EGL_DRAW);
-        if (surf != EGL_NO_SURFACE && surf != g->present_refused) {
+        if (surf != EGL_NO_SURFACE && (surf != g->present_refused || av_gettime_relative() >= g->present_retry)) {
             if (g->present_image(g->dpy, surf, img)) {
                 void *held = reelcore_hold(v);   /* (in the screen when it returns; held for redraws) */
-                let_go_shown(g);
+                let_go(&g->shown);              /* (with late presents, the last present has finished too) */
                 g->shown = held;
                 g->counts.presents++;
                 return FFEGL_VIDEO_PRESENTED;
             }
-            g->present_refused = surf;      /* (not here: the GL draw for this surface) */
+            g->present_refused = surf;      /* (not now: the GL draw, and asked again in a while) */
+            g->present_retry = av_gettime_relative() + FFV_PRESENT_RETRY;
             g->counts.present_refusals++;
         }
     }

@@ -16,11 +16,19 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   VPU's own picture straight onto the screen, through RISC3D's YUV present,
   when "Use the 2D core for video" is ticked in Configure's RISC3D page;
   otherwise IPU2 does, as before. The log says which way ("pictures shown
-  by gpu" or "ipu2", and why not the GPU). Pictures over 720p go to IPU2
-  for now (at 1080p the GPU's way took 55-64 ms a picture in Reel, IPU2's
-  31-40); the REELCORE_GPU_MAX variable (pixels) changes the limit. On a
+  by gpu" or "ipu2", and why not the GPU). Pictures over 720p shown at
+  another height than their own go to IPU2 (the GC320 needs two passes
+  for those); the REELCORE_GPU_MAX variable (pixels) changes the limit. On a
   TRGB screen the GPU shows them too (IPU2 can't: swscale as before when
   the GPU doesn't).
+- **Where neither the GPU nor IPU2 can show a picture** (ARMX6), swscale
+  does, not ReelHWAccel's ARM way (slower, and nearest-pixel); the
+  hardware is asked again after 2 s, then 4, up to 32.
+- **ReelEGL:** the menu and Media info say when the GPU is showing the
+  VPU's own pictures; the images over the VPU's buffers are made again
+  when the stream's picture size changes.
+- **Reel** sleeps between looks while the GPU shows a picture, rather than
+  polling flat out.
 - **Faster in small ways (from reviews of the code):**
   - reelcore: with SharedSoundBuffer, fewer StreamManager_BufferStats SWIs
     (once per update to decide how much sound to decode, not once a packet;
@@ -60,7 +68,7 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   GC320 puts the VPU's picture straight into the screen, with no GL draw
   and no swap. The last picture shown is held for redraws. Pictures with
   bars, full screen, and anywhere EGL
-  refuses (a refusal sticks for that window) are drawn with GL as before.
+  refuses (it's asked again after 2 seconds) are drawn with GL as before.
 - **ReelEGL: the VPU's pictures read by the GPU where they are** (riscos-mesa
   20.3.5-32test10's `EGL_RISCOS_image_memory_yuv`; EtnaRender 0.26+ with
   its 2D core on; riscos-reelhwaccel's `hwvideo_frame_buffer`). With GPU

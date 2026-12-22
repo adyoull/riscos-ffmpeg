@@ -52,6 +52,10 @@ int reelcore_place(const ReelCore *v, int sw, int sh, int flags, int *x, int *y,
     *x = 0; *y = place_bars; *w = sw; *h = sh - 2 * place_bars;
     return 0;
 }
+static int small;                            /* the stream's size changed: 640x360 pictures in the blocks */
+static int64_t now_us = 1000000;             /* (run.sh wraps av_gettime_relative) */
+int64_t __wrap_av_gettime_relative(void);
+int64_t __wrap_av_gettime_relative(void) { return now_us; }
 int reelcore_hw_yuv(ReelCore *v, ReelCoreHwYuv *y)
 {
     (void)v;
@@ -65,8 +69,8 @@ int reelcore_hw_yuv(ReelCore *v, ReelCoreHwYuv *y)
     y->offset[2] = 1280 * 720 + 640 * 360;
     y->pitch[0] = 1280;
     y->pitch[1] = y->pitch[2] = 640;
-    y->w = 1280;
-    y->h = 720;
+    y->w = small ? 640 : 1280;
+    y->h = small ? 360 : 720;
     y->colour = colour;
     y->cached = 0;
     return 0;
@@ -105,6 +109,8 @@ int reelcore_draw_yuv420(ReelCore *v, uint8_t *const planes[3], const int pitch[
 static const char *egl_ext = "EGL_KHR_image_base EGL_RISCOS_image_memory EGL_RISCOS_image_memory_yuv EGL_KHR_fence_sync";
 static const char *gl_ext = "GL_OES_EGL_image GL_OES_EGL_image_external";
 static int images_live, images_made, image_refuse, binds, finishes;
+static int held_destroyed;                   /* holds[watch_block] when an image was last destroyed */
+static int watch_block;
 static int last_attr[64];
 static EGLClientBuffer last_buf;
 static void *bound_image;
@@ -147,6 +153,7 @@ static EGLBoolean destroy_image(EGLDisplay d, EGLImageKHR img)
 {
     (void)d;
     ((FakeImage *)img)->live = 0;
+    held_destroyed = holds[watch_block];
     images_live--;
     return EGL_TRUE;
 }
@@ -440,8 +447,10 @@ int main(void)
     printf("  3. without EGL_KHR_fence_sync: glFinish after each draw, then let go\n");
     /* 7. eglPresentImageRISCOS: the picture filling the surface presented
        (no GL draw, FFEGL_VIDEO_PRESENTED), held until the next one is shown;
-       with bars, a GL draw; refused on a surface: GL there from then on,
-       tried again on another */
+       with bars, a GL draw; refused on a surface: GL there for 2 s, then
+       asked again; on another surface at once; the picture held until the
+       images are destroyed (which waits for a late present); a change of
+       the pictures' size: every image made again */
     with_fences = 1;
     with_present = 1;
     egl_ext = "EGL_RISCOS_image_memory_yuv EGL_KHR_fence_sync";
@@ -469,7 +478,7 @@ int main(void)
         CHECK(r3 == 0 && draws_ext == d0 + 1 && presents == 2 && holds[2] == 1,
               "7. with bars: %d, %d GL draws, %d presents, block 2 held %d (want a GL draw, the presented one still "
               "held: read until the swap returns with late presents)", r3, draws_ext - d0, presents, holds[2]);
-        refuse_surf = cur_surf;                          /* (refused on this surface: GL from then on) */
+        refuse_surf = cur_surf;                          /* (refused on this surface: GL for a while) */
         cur_block = 4;
         calls = present_calls;
         r4 = ffegl_video_draw(g, the_v, 1280, 720, 0);
@@ -479,7 +488,17 @@ int main(void)
         CHECK(r4 == 0 && r5 == 0 && present_calls == calls + 1 && draws_ext == d0 + 3,
               "7. refused: %d %d, asked %d times (want once), %d GL draws (want 3)", r4, r5, present_calls - calls,
               draws_ext - d0);
-        cur_surf = (EGLSurface)0x60;                     /* (another surface: tried again) */
+        now_us += 1900000;
+        ffegl_video_draw(g, the_v, 1280, 720, 0);
+        CHECK(present_calls == calls + 1, "7. refused: asked again after 1.9 s");
+        now_us += 200000;
+        refuse_surf = NULL;
+        CHECK(ffegl_video_draw(g, the_v, 1280, 720, 0) == FFEGL_VIDEO_PRESENTED && present_calls == calls + 2,
+              "7. refused 2.1 s ago, and wouldn't be now: not presented (asked %d times)", present_calls - calls);
+        presents--;                                      /* (counted below as before) */
+        refuse_surf = cur_surf;
+        ffegl_video_draw(g, the_v, 1280, 720, 0);        /* (refused there again) */
+        cur_surf = (EGLSurface)0x60;                     /* (another surface: tried at once) */
         cur_block = 6;
         CHECK(ffegl_video_draw(g, the_v, 1280, 720, 0) == FFEGL_VIDEO_PRESENTED && presents == 3,
               "7. another surface: not presented");
@@ -488,8 +507,21 @@ int main(void)
         ffegl_video_draw(g, the_v, 1280, 720, 0);
         place_bars = 0;
         ffegl_video_counts(g, &c);
-        CHECK(c.presents == 3 && c.present_refusals == 1, "7. counted %u presents, %u refused (want 3, 1)",
+        CHECK(c.presents == 4 && c.present_refusals == 2, "7. counted %u presents, %u refused (want 4, 2)",
               c.presents, c.present_refusals);
+        cur_block = watch_block = 8;                     /* a size change: the old images gone, a refusal too */
+        ffegl_video_draw(g, the_v, 1280, 720, 0);
+        CHECK(images_live > 1, "7. before the size change: %d images", images_live);
+        small = 1;
+        image_refuse = 1;
+        cur_block = 9;
+        ffegl_video_draw(g, the_v, 1280, 720, 0);
+        CHECK(!images_live && held_destroyed == 1 && !holds[8], "7. a new size: %d images live (want none), the "
+              "picture shown held %d as they went (want 1), then %d (want 0)", images_live, held_destroyed, holds[8]);
+        image_refuse = 0;
+        small = 0;
+        CHECK(ffegl_video_draw(g, the_v, 1280, 720, 0) == FFEGL_VIDEO_PRESENTED && images_live == 1,
+              "7. another new size after a refused image: not tried again (%d images)", images_live);
     }
     ffegl_video_free(g);
     {

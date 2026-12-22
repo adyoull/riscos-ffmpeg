@@ -932,13 +932,14 @@ static void sprite_plot(int x, int y1, const box_t *clip)
    while Reel goes back to the Wimp (reelcore_draw_hw_start: riscos-
    reelhwaccel's hwvideo_frame_show, 0.2.52): the conversion off the CPU.
    hwvideo takes the GPU (RISC3D's YUV present on the GC320, with "Use the
-   2D core for video" ticked: about 10 ms of GPU work at 1080p) or else IPU2
-   (18 ms for 720p 1:1, 29-44 ms for 1080p to a 720p-1080p window, in tiles
-   each started when the last is done; swscale took 10 ms at 720p 1:1 on
-   core 0, about 22 at 1080p). ipu_poll, at every Wimp poll, with nulls
-   coming at once while one is under way, sees it end. The next picture
-   waits for it (as for a refresh: show_frame_now). When it's done the window is looked at again:
-   if anything was opened over the picture meanwhile, or it moved, what the
+   2D core for video" ticked: 6 ms for 720p 1:1, 15-29 ms for 1080p) or else
+   IPU2 (18 ms for 720p 1:1, 29-44 ms for 1080p to a 720p-1080p window, in
+   tiles each started when the last is done; swscale took 10 ms at 720p 1:1
+   on core 0, about 22 at 1080p). ipu_poll, at every Wimp poll, sees it end:
+   nulls come every centisecond at least while one is under way, or on the
+   IPU's own word. The next picture waits for it (as for a refresh:
+   show_frame_now). When it's done the window is looked at again: if
+   anything was opened over the picture meanwhile, or it moved, what the
    hardware wrote there is redrawn. Reel$IPU 0 switches it off. */
 #define IPU_WANTED (!direct.off && !direct.ipu_off)
 
@@ -1563,6 +1564,9 @@ static void gp_shown(int r)
     else if (r == FFEGL_VIDEO_PRESENTED) {
         S.have_frame = 1;
         gp.drawn++;
+        if (!gp.presented)
+            lg("GPU presentation: the GPU shows the decoder's own picture");
+        gp.presented = 1;
     }
 }
 
@@ -3822,9 +3826,6 @@ static info_row_t *info_add(int heading, const char *label, const char *value)
     return r;
 }
 
-/* Who decodes the video (ReelCoreStats.decoder), and on the ARM with how
-   many threads (on the worker cores with MWC: reelcore_use_cores); long:
-   for the stats on the picture. Into a static buffer. */
 /* hwvideo_frame_show's way (ReelCoreStats.hw_way), for the log */
 static const char *hw_way_name(int way)
 {
@@ -3832,6 +3833,9 @@ static const char *hw_way_name(int way)
     return way >= 0 && way < (int)(sizeof(names) / sizeof(names[0])) ? names[way] : "?";
 }
 
+/* Who decodes the video (ReelCoreStats.decoder), and on the ARM with how
+   many threads (on the worker cores with MWC: reelcore_use_cores); longer:
+   for the stats on the picture. Into a static buffer. */
 static const char *decoder_name(const ReelCoreStats *st, int longer)
 {
     static char name[96];
@@ -5848,7 +5852,8 @@ static void tick(void)
             static FFEGLVideoCounts pc;
             FFEGLVideoCounts c;
             ffegl_video_counts(gp.vid, &c);
-            if (c.images < pc.images || c.uploads < pc.uploads)
+            if (c.images < pc.images || c.uploads < pc.uploads || c.presents < pc.presents ||
+                c.present_refusals < pc.present_refusals || c.image_refusals < pc.image_refusals)   /* (a new surface) */
                 memset(&pc, 0, sizeof(pc));
             lg("  GPU: %u pictures from the decoder's memory (%u of them presented by EGL, %u presents refused), "
                "%u uploaded, %u images refused", c.images + c.presents - pc.images - pc.presents,
@@ -6224,11 +6229,13 @@ int reel_main(int argc, char **argv)
     for (;;) {
         int playing = (S.v && !S.ended && !reelcore_paused(S.v)) || S.opening;
 #ifndef REEL_EGL
-        int ipu = (ipu_poll(), S.v && reelcore_draw_hw_busy(S.v));   /* (a conversion under way) */
+        int ipu = (ipu_poll(), S.v && reelcore_draw_hw_busy(S.v));   /* (one under way: its way) */
         /* with HWVideoIPU, the IPU's own word: Reel sleeps (reason 13 when
            it's done), the next picture or more decoding waking it as usual
            (a picture waiting for this one: 1 cs at most, decoding goes on);
-           without it, nulls at once, each moving the conversion on */
+           without it, nulls at once, each moving the conversion on. The GPU
+           has no word but needs no moving on: a centisecond at a time,
+           unless a picture is waiting for it */
         volatile const uint32_t *ipw = ipu ? reelcore_draw_hw_pollword(S.v) : NULL;
 #else
         int ipu = 0;
@@ -6237,7 +6244,9 @@ int reel_main(int argc, char **argv)
         volatile const void *word = ipw ? (volatile const void *)ipw : (volatile const void *)fwd_word;
         /* (the pointer hidden, paused: nulls a few times a second, to see it move) */
         int watching = !playing && ptr.hidden;
-        int sleep_cs = ipw ? (S.ov_pending || !playing ? 1 : S.idle_cs) : ipu ? 0 : playing ? S.idle_cs : watching ? 10 : 0;
+        int sleep_cs = ipw ? (S.ov_pending || !playing ? 1 : S.idle_cs)
+                     : ipu == REELCORE_HW_WAY_GPU ? (S.ov_pending ? 0 : !playing || S.idle_cs > 1 ? 1 : S.idle_cs)
+                     : ipu ? 0 : playing ? S.idle_cs : watching ? 10 : 0;
         r.r[0] = (playing || watching || ipu ? 0 : 1) | (1 << 4) | (1 << 5) | (word ? 1 << 22 : 0);
         r.r[1] = (intptr_t)block;
         r.r[3] = (intptr_t)word;        /* (bit 22: the IPU's word while it converts, else MWC's forward word:

@@ -113,9 +113,9 @@ void ffegl_video_let_go(FFEGLVideo *g);
 typedef struct FFEGLVideoCounts {
     unsigned images;            /* from the decoder's memory (EGL images) */
     unsigned uploads;           /* uploaded as textures */
-    unsigned image_refusals;    /* images EGL refused (then uploads, until another player) */
+    unsigned image_refusals;    /* images EGL refused (then uploads, until another player or size) */
     unsigned presents;          /* of the images, presented by EGL (eglPresentImageRISCOS), no GL draw */
-    unsigned present_refusals;  /* presents refused (then drawn with GL on that surface) */
+    unsigned present_refusals;  /* presents refused (then drawn with GL there, asked again after 2 s) */
 } FFEGLVideoCounts;
 void ffegl_video_counts(const FFEGLVideo *g, FFEGLVideoCounts *c);
 /* The shader's colour conversion, rgb = mat * (yuv - off), yuv in 0..1,

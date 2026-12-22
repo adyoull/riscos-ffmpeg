@@ -151,16 +151,20 @@ typedef struct {
 } SubEvent;
 typedef struct { int stream; char *path; } SubTrack;   /* the file's stream, or a file */
 
-/* The GPU's way (RISC3D's YUV present) for pictures up to 720p only: at
-   1080p it took 55-64 ms a picture in Reel on the ARMX6 (21 Dec, EtnaRender
-   0.30), IPU2 31-40 ms, though the GC320's own work is about 10 ms. Until
-   EtnaRender finds where the rest goes, bigger pictures go to IPU2.
-   REELCORE_GPU_MAX (pixels) changes it. */
+/* The GPU's way (RISC3D's YUV present on the ARMX6's GC320) is quicker
+   than IPU2 up to 720p, and for bigger pictures when the height isn't
+   changed: another height takes the GC320 a second pass over the picture
+   (EtnaRender's times at 1080p: 15.5 ms at its own size, 28.6 to 1440x810;
+   IPU2's 44 and 28-33). Bigger pictures shown at another height go to
+   IPU2. REELCORE_GPU_MAX (pixels) changes the limit. */
 #define GPU_MAX_PIXELS (1280L * 720)
-/* A TRGB screen with the GPU refusing (and IPU2, which writes TBGR, left
-   out): the ARM's nearest-pixel way showed it; swscale instead for this
-   long, then the GPU is tried again (hwvideo asks it again every 2 s) */
-#define TRGB_RETRY_US 2000000
+/* Neither the GPU nor IPU2 took a picture (on a TRGB screen IPU2 can't: it
+   writes TBGR), so hwvideo's ARM way showed it: nearest pixel, and slower
+   than swscale (94 ms against 22 at 1080p). swscale instead for this long,
+   then hwvideo asked again; twice as long each time in a row, up to the
+   second figure */
+#define ARM_WAY_RETRY_US     2000000
+#define ARM_WAY_RETRY_MAX_US 32000000
 
 struct ReelCore {
     int flags;
@@ -290,7 +294,8 @@ struct ReelCore {
     int rgb_done;                      /* 1 once rgb_advance has seen it on the screen */
     int rgb_way;                       /* the way hwvideo_frame_show took (HWVIDEO_SHOW_*), 0 none yet */
     long gpu_max;                      /* pictures over this many pixels not by the GPU (REELCORE_GPU_MAX) */
-    int64_t trgb_retry;                /* a TRGB screen: the GPU tried again from here (us) */
+    int64_t arm_way_wait, arm_way_retry;   /* hwvideo's ARM way taken: how long without it (us; 0: a better way
+                                              taken since), and until when */
     char rgb_said[96];                 /* the last reason logged for refusing, or for a slower way */
     int vc_failed;                     /* ... which failed part way: the ARM's decoder from here on */
     /* the chosen streams themselves: the reader thread's av_read_frame can
@@ -7176,14 +7181,17 @@ static int rgb_refuse(ReelCore *v, const char *why)
 }
 
 /* the way hwvideo_frame_show took logged when it changes, with why a
-   better one wasn't used (ours, when we left the GPU out) */
+   better one wasn't used (ours, when we left the GPU out; hwvideo's too,
+   unless that explains it all: IPU2 is the next way) */
 static void say_way(ReelCore *v, int way, const char *ours)
 {
 #ifdef REELCORE_HWVIDEO
     if (way != v->rgb_way) {
-        const char *why = ours ? ours : hwvideo_show_why();
-        av_log(NULL, AV_LOG_INFO, "reelcore: pictures shown by %s%s%s\n", hwvideo_show_way_name(way),
-               why && *why ? ": " : "", why ? why : "");
+        const char *why = ours && way == HWVIDEO_SHOW_IPU2 ? "" : hwvideo_show_why();
+        if (!why)
+            why = "";
+        av_log(NULL, AV_LOG_INFO, "reelcore: pictures shown by %s%s%s%s%s\n", hwvideo_show_way_name(way),
+               ours ? ": " : "", ours ? ours : "", *why ? ours ? "; " : ": " : "", why);
         v->rgb_way = way;
     }
 #else
@@ -7235,23 +7243,27 @@ int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int sx, int sy,
         how |= HWVIDEO_SHOW_BT709;
     if (f->color_range == AVCOL_RANGE_JPEG)
         how |= HWVIDEO_SHOW_FULL_RANGE;
-    if ((long)f->width * f->height > v->gpu_max)
-        how |= HWVIDEO_SHOW_NO_GPU;
+    if ((long)f->width * f->height > v->gpu_max && h2 != f->height)
+        how |= HWVIDEO_SHOW_NO_GPU;            /* (at its own height the GPU's is the quicker: GPU_MAX_PIXELS) */
     if (bgr) {                                 /* (only the GPU writes TRGB) */
         if (how & HWVIDEO_SHOW_NO_GPU)
-            return rgb_refuse(v, "the screen's colours are TRGB (IPU2 writes TBGR), the picture over 720p for the GPU");
-        if (av_gettime_relative() < v->trgb_retry)
-            return rgb_refuse(v, "the screen's colours are TRGB and the GPU refused lately (IPU2 writes TBGR)");
+            return rgb_refuse(v, "the screen's colours are TRGB (IPU2 writes TBGR), the picture over 720p for the GPU "
+                              "to scale");
         how |= HWVIDEO_SHOW_NO_IPU;
     }
+    if (av_gettime_relative() < v->arm_way_retry)
+        return rgb_refuse(v, "hwvideo could only use the ARM lately (swscale is quicker)");
     rect = (hwvideo_rect){ sx + x8, sy + y, w8, h2, 0, 0 };
     r = hwvideo_frame_show(hf, &rect, 1, w8, h2, how);
     if (r != HWVIDEO_OK)
         return rgb_refuse(v, hwvideo_show_why() && *hwvideo_show_why() ? hwvideo_show_why() : "refused");
     say_way(v, hwvideo_show_way(),
-            how & HWVIDEO_SHOW_NO_GPU ? "not the GPU for pictures over 720p (REELCORE_GPU_MAX)" : NULL);
-    if (bgr && hwvideo_show_way() == HWVIDEO_SHOW_CPU)
-        v->trgb_retry = av_gettime_relative() + TRGB_RETRY_US;
+            how & HWVIDEO_SHOW_NO_GPU ? "not the GPU to scale pictures over 720p (REELCORE_GPU_MAX)" : NULL);
+    if (hwvideo_show_way() == HWVIDEO_SHOW_CPU) {
+        v->arm_way_wait = v->arm_way_wait ? FFMIN(2 * v->arm_way_wait, ARM_WAY_RETRY_MAX_US) : ARM_WAY_RETRY_US;
+        v->arm_way_retry = av_gettime_relative() + v->arm_way_wait;
+    } else
+        v->arm_way_wait = 0;
     if (!(v->rgb_frame = av_frame_clone(f))) {     /* (held until it's on the screen) */
         hwvideo_show_wait(hf, -1);
         return AVERROR(ENOMEM);
@@ -7313,7 +7325,7 @@ int reelcore_draw_hw_poll(ReelCore *v)
 
 int reelcore_draw_hw_busy(const ReelCore *v)
 {
-    return v && v->rgb_frame;
+    return v && v->rgb_frame ? v->rgb_way : REELCORE_HW_WAY_NONE;
 }
 
 volatile const uint32_t *reelcore_draw_hw_pollword(const ReelCore *v)

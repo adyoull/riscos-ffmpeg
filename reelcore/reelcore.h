@@ -448,12 +448,14 @@ int reelcore_layers_shown(const ReelCore *v);
    (another decoder, a copied, deinterlaced or cropped picture, something
    drawn over it, a TRGB screen without the GPU, ...): use
    reelcore_draw_pixels; AVERROR(EBUSY) one under way. Pictures over 720p
-   aren't given to the GPU (slower than IPU2 at 1080p for now): the
-   REELCORE_GPU_MAX variable (pixels) changes that. */
+   shown at another height than their own aren't given to the GPU (no
+   quicker than IPU2 there): the REELCORE_GPU_MAX variable (pixels)
+   changes that. When hwvideo could only use the ARM, ENOSYS for some
+   seconds after (reelcore_draw_pixels is quicker, and better scaled). */
 int reelcore_draw_hw_start(ReelCore *v, void *pixels, int pitch, int sx, int sy, int w, int h, int bgr, int flags);
 /* 1 on the screen (or none under way), 0 not yet (never waits) */
 int reelcore_draw_hw_poll(ReelCore *v);
-int reelcore_draw_hw_busy(const ReelCore *v);   /* one under way */
+int reelcore_draw_hw_busy(const ReelCore *v);   /* one under way: its way (REELCORE_HW_WAY_*), else 0 */
 /* while one is under way, a word that becomes non-zero when it has ended
    (when IPU2 is showing it, with the ARMX6's HWVideoIPU module: IPU2's
    interrupt moves it on): give it to
