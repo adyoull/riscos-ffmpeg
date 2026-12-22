@@ -3016,8 +3016,6 @@ static void list_add(const source_t *src, int n)
         list_play(start);
 }
 
-/* A file dropped, double-clicked or given on the command line: a video,
-   or text with web addresses in it (sources.c) */
 /* ---- subtitles: files beside the video, or dropped on the window ---------- */
 
 static const char *const sub_exts[] = { "srt", "ass", "ssa", "vtt" };
@@ -3213,6 +3211,8 @@ static int subs_dropped(const char *path)
 
 static int text_arrived(const char *text);
 
+/* A file dropped, double-clicked or given on the command line: a video,
+   or text with web addresses in it (sources.c) */
 static void list_arrived(const char *file)
 {
     if (reelcore_is_network(file)) {     /* a web address given as the file (*Reel https://...) */
@@ -4879,7 +4879,6 @@ static void ftype_var(char *buf, size_t n, int type)
     snprintf(buf, n, "Alias$@RunType_%03X", type);
 }
 
-/* Does a double-click of this type start Reel? (its RunType is ours) */
 /* Does the alias's value name our directory, and not one that starts the
    same ("...!Reel" and "...!ReelEGL" side by side): the name must end there */
 static int ftype_names_dir(const char *val, const char *dir)
@@ -4891,6 +4890,7 @@ static int ftype_names_dir(const char *val, const char *dir)
     return 0;
 }
 
+/* Does a double-click of this type start Reel? (its RunType is ours) */
 static int ftype_ours(int type)
 {
     char name[40], val[300];

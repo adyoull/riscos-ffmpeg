@@ -963,8 +963,6 @@ static void timer_set(ReelCore *v, double pts)
     v->t0 = av_gettime_relative() - (int64_t)(pts / v->speed * 1e6);
 }
 
-/* ---------------------------------------------------------------- open */
-
 /* ---------------------------------------------------------------- cores */
 
 /* UnixLib 5.0.3.13-rc9 and later, with Multicore's MWC module: a thread
@@ -1529,8 +1527,6 @@ static int select_streams(ReelCore *v)
     return 0;
 }
 
-/* After the inputs are open and the streams chosen: the decoders, the
-   picture's size and rate, the sound device. In the caller's thread. */
 /* The video's decoder (slow for a hardware one: the HEVC block's frames
    are made as it opens), and what it says of the picture: no sound, no
    clock, so it can run on a thread of its own (setup_thread) */
@@ -1602,6 +1598,8 @@ static int setup_rest(ReelCore *v)
     return 0;
 }
 
+/* After the inputs are open and the streams chosen: the decoders, the
+   picture's size and rate, the sound device. In the caller's thread. */
 static int setup_decoders(ReelCore *v)
 {
     return setup_video(v) < 0 ? -1 : setup_rest(v);
@@ -2906,7 +2904,6 @@ static double frame_pts(AVFrame *f, AVStream *st, double fallback)
     return t == AV_NOPTS_VALUE ? fallback : t * av_q2d(st->time_base);
 }
 
-/* Queues a picture (a new reference to f) to be shown at pts. */
 /* ---- the HEVC block's frames (hevc_hwdec output_hw, devkit 0.2.8) ----
    They stay unconverted (AV_PIX_FMT_HEVCDEC, data[3] the hevcdec_frame)
    until shown: reelcore_draw_yuv420 converts the one shown straight into
@@ -3495,6 +3492,7 @@ static void skip_restore(ReelCore *v)
     v->vdec->skip_frame = v->skipping == 2 ? AVDISCARD_NONKEY : v->skipping ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
 }
 
+/* Queues a picture (a new reference to f) to be shown at pts. */
 static void queue_picture(ReelCore *v, AVFrame *f, double pts)
 {
     if (v->seek_target >= 0) {
@@ -3749,11 +3747,6 @@ static void tempo_feed(ReelCore *v, const uint8_t *data, int n)
     av_frame_unref(f);
 }
 
-/* The resampler made again when the sound changes part way (a DVB
-   recording going from 5.1 to stereo at the adverts, or 48 to 44.1 kHz):
-   it was set up once, from the decoder at the start, and then read planes
-   the frames didn't have, or played them at the wrong speed. 0, or -1
-   (the frame can't be played). */
 /* What v->swr was made for, for swr_follow's look at each frame */
 static void swr_made(ReelCore *v, int rate, int fmt, const AVChannelLayout *layout)
 {
@@ -3764,6 +3757,11 @@ static void swr_made(ReelCore *v, int rate, int fmt, const AVChannelLayout *layo
         v->swr_in_rate = -1;               /* (no copy: made again at the next frame) */
 }
 
+/* The resampler made again when the sound changes part way (a DVB
+   recording going from 5.1 to stereo at the adverts, or 48 to 44.1 kHz):
+   it was set up once, from the decoder at the start, and then read planes
+   the frames didn't have, or played them at the wrong speed. 0, or -1
+   (the frame can't be played). */
 static int swr_follow(ReelCore *v, const AVFrame *f)
 {
     AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
@@ -4048,9 +4046,9 @@ static void audio_drain(ReelCore *v)
     }
 }
 
-/* Sends pkt (NULL = flush) to a decoder and takes all it gives back. */
 static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int video);
 
+/* Sends pkt (NULL = flush) to a decoder and takes all it gives back. */
 static int decode(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int video)
 {
     int64_t t0 = av_gettime_relative();
@@ -4068,10 +4066,6 @@ static int decode(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int video)
     return taken;
 }
 
-/* Takes every frame the decoder has: 1 at the end of the stream, 0 when it
-   wants more input, 2 when the pictures waiting are QROOM (the rest are
-   left in the decoder, v->vmore: the VideoCore gives them in bursts), or a
-   decoder error */
 /* The VideoCore's pictures taken at most: those wanted ahead and one
    more, so that what reelcore holds fits the decoder's buffers (see
    open_video_decoder); the rest wait in the decoder. */
@@ -4082,6 +4076,10 @@ static int vc_room(const ReelCore *v)
     return n < QROOM ? n : QROOM;
 }
 
+/* Takes every frame the decoder has: 1 at the end of the stream, 0 when it
+   wants more input, 2 when the pictures waiting are QROOM (the rest are
+   left in the decoder, v->vmore: the VideoCore gives them in bursts), or a
+   decoder error */
 static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
 {
     if (video)
@@ -4171,10 +4169,6 @@ static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int vi
     return 1;
 }
 
-/* Behind the clock: stop decoding the frames nothing else refers to (most
-   B-frames) until caught up; far behind, decode only keyframes. Those
-   frames would only be dropped as late anyway, and the sound (the clock)
-   doesn't wait. */
 static void set_deblock(ReelCore *v);
 
 /* Pictures decoding too slowly for the frame rate: deblocking off by
@@ -4358,6 +4352,10 @@ static void hb_skip(ReelCore *v)
            want ? "behind: not given non-reference pictures" : "caught up: given every picture");
 }
 
+/* Behind the clock: stop decoding the frames nothing else refers to (most
+   B-frames) until caught up; far behind, decode only keyframes. Those
+   frames would only be dropped as late anyway, and the sound (the clock)
+   doesn't wait. */
 static void check_late(ReelCore *v, const AVPacket *p)
 {
     static const char *what[3] = { "decoding every frame", "skipping non-reference frames",
@@ -4413,8 +4411,6 @@ static void check_late(ReelCore *v, const AVPacket *p)
     }
 }
 
-/* Reads until there's a little sound queued and a video packet to decode,
-   then decodes pictures until a few are ready. */
 /* How many pictures to keep decoded ahead: 0.13 s of them, 3 to 8. With
    only 3, a 60 fps video had 50 ms in hand, and one slow picture (or the
    desktop busy for a moment) made the next one late though decoding
@@ -4487,6 +4483,8 @@ static void demux_ended(ReelCore *v, int ret)
     }
 }
 
+/* Reads until there's a little sound queued and a video packet to decode,
+   then decodes pictures until a few are ready. */
 static void fill(ReelCore *v)
 {
     v->aq_valid = 0;                       /* (queued_audio_est: the device asked again) */
@@ -6362,8 +6360,6 @@ static int sub_decode(unsigned *out, int max, const char *in)
     return n;
 }
 
-/* Text into the subtitle layer: white with a black outline, each line
-   centred, long lines wrapped at spaces to fit dw */
 /* The outline: cov spread by r, round (every pixel within dx² + dy² <=
    r² + r), into dil. In two passes rather than (2r + 1)² taps a pixel:
    row by row, the maxima over x - k .. x + k for k = 0 .. r (each from the
@@ -6418,6 +6414,8 @@ static int sub_outline(const uint8_t *cov, uint8_t *dil, int w, int h, int r)
     return 0;
 }
 
+/* Text into the subtitle layer: white with a black outline, each line
+   centred, long lines wrapped at spaces to fit dw */
 static void sub_render_text(ReelCore *v, const char *utext, int dw, int dh)
 {
     const SubFont *f = &sub_fonts[0];
@@ -6645,7 +6643,6 @@ static void sub_file_feed(ReelCore *v, double pos)
     }
 }
 
-/* Reads a whole subtitle file into events (a picture one: its packets) */
 /* ---- subtitle files' character sets ---- */
 
 #include "sub_charsets.h"
@@ -6844,6 +6841,7 @@ static const AVInputFormat *sub_ext_format(const char *path)
     return NULL;
 }
 
+/* Reads a whole subtitle file into events (a picture one: its packets) */
 static int sub_read_file(ReelCore *v, const char *path)
 {
     AVFormatContext *fc = NULL;
@@ -7806,6 +7804,12 @@ static int hw_part(hevcdec *d, const hevcdec_frame *hf, uint8_t *const planes[3]
                 : hevcdec_frame_to_i420(d, hf, planes, pitch, fx + x, fy + y, w, h);
 }
 
+static void conv_note(ReelCore *v, int busy, int64_t t)
+{
+    if (busy) { v->hb_conv_busy++; v->t_conv_busy += t; }
+    else      { v->hb_conv_idle++; v->t_conv_idle += t; }
+}
+
 /* The block's frame with layers over it (the stats panel, subtitles),
    each pixel converted once: the layers' rectangle (widened to the
    block's 128-pixel columns) into cached memory, blended there and
@@ -7815,12 +7819,6 @@ static int hw_part(hevcdec *d, const hevcdec_frame *hf, uint8_t *const planes[3]
    which the block's own decoding shares). The overlay is only written.
    (hevcdec 0.1.11 cleans a frame's cache once however many calls.) -1 if
    the block refused or no memory (the caller draws it another way). */
-static void conv_note(ReelCore *v, int busy, int64_t t)
-{
-    if (busy) { v->hb_conv_busy++; v->t_conv_busy += t; }
-    else      { v->hb_conv_idle++; v->t_conv_idle += t; }
-}
-
 static int hw_bands(ReelCore *v, hevcdec *d, const hevcdec_frame *hf, uint8_t *const planes[3], const int pitch[3],
                     int w, int h, int fx, int fy, int half, const Place *pl, int nl)
 {

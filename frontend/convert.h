@@ -66,6 +66,7 @@ void conv_parse_probe(ConvSource *in, const char *text);
 void conv_describe(char *buf, size_t size, const ConvSource *in);
 void conv_parse_progress(ConvProgress *p, const char *line);
 int conv_succeeded(const ConvProgress *p);
+int conv_worked(const ConvProgress *p, const ConvSettings *s);
 const char *conv_hw_decoder(const ConvSettings *s, const ConvSource *in);
 
 /* the window, from fffront.c's poll loop */

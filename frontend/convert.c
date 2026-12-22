@@ -504,6 +504,15 @@ int conv_succeeded(const ConvProgress *p)
     return p->exited ? p->exit_code == 0 : !p->error[0];
 }
 
+/* ... and, with hardware acceleration, without the VideoCore running out of
+   memory on the way (converted again on the ARM then). The same words
+   without it are something else's (a stream's own name, the disc's
+   ENOSPC): the exit status says, and a good file isn't deleted. */
+int conv_worked(const ConvProgress *p, const ConvSettings *s)
+{
+    return conv_succeeded(p) && !(p->vc_full && uses_hw(s));
+}
+
 /* ---- the window ---------------------------------------------------------- */
 
 /* icons */
@@ -1253,7 +1262,7 @@ static void finished(void)
                    "again. The unfinished file was deleted.");
         else
             status("Stopped. The unfinished file was deleted.");
-    } else if (conv_succeeded(&C.prog) && !C.prog.vc_full) {
+    } else if (conv_worked(&C.prog, &C.set)) {
         const char *l = strrchr(C.out, '.');
         r.r[0] = 18; r.r[1] = (intptr_t)C.out; r.r[2] = format_filetype(C.set.format);
         swi(OS_File, &r);

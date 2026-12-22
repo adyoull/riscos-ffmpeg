@@ -488,6 +488,16 @@ int main(void)
         conv_parse_progress(&p, "progress=end");
         conv_parse_progress(&p, "ffmpeg-exit=0");
         CHECK(conv_succeeded(&p) && p.error[0], "messages, the end, exit 0: worked");
+        {   /* the VideoCore's "no memory": a failure with hardware acceleration only */
+            ConvSettings s;
+            memset(&s, 0, sizeof(s));
+            conv_parse_progress(&p, "[mov @ 0x1] a title with ENOSPC in it");
+            CHECK(conv_succeeded(&p) && p.vc_full && conv_worked(&p, &s), "ENOSPC, exit 0, no hardware: worked");
+            s.hw = 1;
+            CHECK(!conv_worked(&p, &s), "ENOSPC, exit 0, with hardware: the VideoCore full, tried again");
+            s.no_hw = 1;
+            CHECK(conv_worked(&p, &s), "ENOSPC, exit 0, on the ARM after the hardware: worked");
+        }
         conv_parse_progress(&p, "ffmpeg-exit=1");
         CHECK(!conv_succeeded(&p), "the end, exit 1: failed");
         memset(&p, 0, sizeof(p));

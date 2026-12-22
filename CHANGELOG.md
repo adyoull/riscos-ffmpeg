@@ -5,6 +5,40 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **Reel on the ARMX6: the VPU isn't waited for** (FFmpeg patch 0037,
+  h264_reelhw's new option `wait`, 1 unless set). At 1080p Reel spent
+  960 ms of every second inside one call, waiting for the VPU, and the
+  desktop had what was left. With `wait` 0 the decoder says "nothing yet"
+  and Reel looks again at the next null event, asleep a centisecond at a
+  time while two pictures or more are in hand. A step while paused still
+  waits. ffmpeg itself waits as before. (Also in the patch: a packet left
+  in the bitstream filter when the end of the stream is sent isn't lost.)
+- **Fixed in Reel and reelcore (from a review of all the code):**
+  - Sound missing from the file (a recording that lost some, sound that
+    starts late, a seek into such a part): silence is played for it. The
+    picture was late, by as long as the gap, from there until a seek. Two
+    recordings joined, with times that jump: the clock jumps too.
+  - A-B repeat with A more than 64 packets after a key frame froze.
+  - The arrow keys and the position bar while paused show the picture
+    there at once, and presses add up.
+  - Full screen at start works when the file took long enough to open for
+    the window to say "Opening" (any file on the ARMX6).
+  - The sound's clock after 6 hours at 48 kHz (a 32-bit count of bytes).
+  - The Chapters and Playlist menus list 100 (24 and 23 before), those
+    around the current one if there are more.
+  - Media info says so when the GPU or IPU2 shows the pictures, rather
+    than swscale and OS_SpriteOp.
+  - A playlist from the network can't name files on this computer.
+  - `reelcore_ready` returns -1 for a file that failed to open in the
+    background, and `reelcore_chapter_start` is safe before it's open; a
+    subtitle track chosen after a live stream was opened again is read.
+- **ffmpeg** closes the i.MX6's VPU on a crash too, as the Pi's hardware
+  (patch 0030).
+- **!FFmpeg5's Convert window:** a good file isn't deleted because one of
+  ffmpeg's messages had "ENOSPC" or "ENOMEM" in it with no hardware
+  acceleration on.
+- **!VPUFirmware:** Decline during the download stops it and removes the
+  part, as a download that failed does.
 - **Reel on the ARMX6: the VPU's pictures shown by the GPU** (riscos-reelhwaccel
   devkit 0.2.52's `hwvideo_frame_show`). The GC320 converts and scales the
   VPU's own picture straight onto the screen, through RISC3D's YUV present,

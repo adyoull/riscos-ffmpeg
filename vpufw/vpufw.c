@@ -180,6 +180,7 @@ int dl_step(Download *d, int max)
     avio_closep(&d->in);
     if (fclose(d->out) || (r < 0 && r != AVERROR_EOF) || d->got == 0 || (d->size > 0 && d->got != d->size)) {
         d->out = NULL;
+        remove(d->to);                           /* (the part isn't left to be taken for the whole) */
         fail("the download stopped part way (%lld bytes of %lld)", (long long)d->got, (long long)d->size);
     }
     d->out = NULL;

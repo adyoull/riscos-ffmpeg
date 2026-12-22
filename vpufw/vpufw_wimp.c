@@ -248,6 +248,8 @@ static void accept(void)
 
 static void decline(void)
 {
+    if (state == ST_DOWNLOAD)
+        dl_abandon(&dl);                         /* (not left connected, with a part of the file) */
     vpufw_free(members);
     state = ST_DONE;
     set_text(I_STATUS, "Not accepted: nothing was installed.");
