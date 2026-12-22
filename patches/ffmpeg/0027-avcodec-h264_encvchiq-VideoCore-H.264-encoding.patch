@@ -17,8 +17,8 @@ only numbers for H.264.
  configure              |   1 +
  libavcodec/Makefile    |   1 +
  libavcodec/allcodecs.c |   1 +
- libavcodec/vchiqenc.c  | 331 +++++++++++++++++++++++++++++++++++++++++
- 4 files changed, 334 insertions(+)
+ libavcodec/vchiqenc.c  | 335 +++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 338 insertions(+)
  create mode 100644 libavcodec/vchiqenc.c
 
 diff --git a/configure b/configure
@@ -56,10 +56,10 @@ diff --git a/libavcodec/allcodecs.c b/libavcodec/allcodecs.c
  extern const FFCodec ff_h264_vaapi_encoder;
 diff --git a/libavcodec/vchiqenc.c b/libavcodec/vchiqenc.c
 new file mode 100644
-index 0000000..6cf1277
+index 0000000..d1df7bb
 --- /dev/null
 +++ b/libavcodec/vchiqenc.c
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,335 @@
 +/*
 + * h264_encvchiq: H.264 encoded by the Raspberry Pi's VideoCore on
 + * RISC OS, through the VCHIQ module and the firmware's MMAL service (vcenc,
@@ -107,6 +107,7 @@ index 0000000..6cf1277
 +#include <vcenc.h>
 +
 +#include "libavutil/opt.h"
++#include <sched.h>
 +#include "libavutil/time.h"
 +#include "avcodec.h"
 +#include "codec_internal.h"
@@ -329,10 +330,13 @@ index 0000000..6cf1277
 +            t0 = 0;
 +        } else if (!t0) {
 +            t0 = av_gettime_relative();
-+        } else if (av_gettime_relative() - t0 > WAIT_US) {
-+            av_log(avctx, AV_LOG_ERROR, "No packet from the VideoCore in %d s\n", WAIT_US / 1000000);
-+            log_state(avctx, s);
-+            return s->failed = AVERROR_EXTERNAL;
++        } else {
++            sched_yield();                  /* (nothing moved: the program's other threads on this core have a turn) */
++            if (av_gettime_relative() - t0 > WAIT_US) {
++                av_log(avctx, AV_LOG_ERROR, "No packet from the VideoCore in %d s\n", WAIT_US / 1000000);
++                log_state(avctx, s);
++                return s->failed = AVERROR_EXTERNAL;
++            }
 +        }
 +    }
 +}

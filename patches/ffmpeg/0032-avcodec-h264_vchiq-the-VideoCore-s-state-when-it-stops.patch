@@ -31,11 +31,11 @@ no picture came for 5 s.
  static int map_result(AVCodecContext *avctx, VCHIQContext *s, int r, const char *what)
  {
      if (r == VCDEC_UNSUPPORTED) {
-@@ -359,6 +374,7 @@
-             t0 = av_gettime_relative();
-         } else if (av_gettime_relative() - t0 > WAIT_US) {
-             av_log(avctx, AV_LOG_ERROR, "No picture from the VideoCore in %d s\n", WAIT_US / 1000000);
-+            log_stopped(avctx, s);
-             return s->failed = AVERROR_EXTERNAL;
+@@ -360,6 +375,7 @@
+             sched_yield();                  /* (nothing moved: the program's other threads on this core have a turn) */
+             if (av_gettime_relative() - t0 > WAIT_US) {
+                 av_log(avctx, AV_LOG_ERROR, "No picture from the VideoCore in %d s\n", WAIT_US / 1000000);
++                log_stopped(avctx, s);
+                 return s->failed = AVERROR_EXTERNAL;
+             }
          }
-     }

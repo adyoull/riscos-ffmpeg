@@ -5,6 +5,12 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- **riscos-reelhwaccel devkit 0.2.57** (hwvideo 0.17): on an ARMX6, an H.264
+  stream whose picture size goes up part way (as a site changing quality)
+  no longer has the VPU write past its picture buffers, over other memory.
+  The new size's pictures are now decoded. Also: the VPU decodes the next
+  picture while one is being shown (ReelHWAccel's test: 14-22% more
+  pictures at 1080p), and 4K HEVC is halved 10-13% quicker on a Pi 4.
 - **Reel on the ARMX6: the VPU's pictures shown by the GPU** (riscos-reelhwaccel
   devkit 0.2.52's `hwvideo_frame_show`). The GC320 converts and scales the
   VPU's own picture straight onto the screen, through RISC3D's YUV present,

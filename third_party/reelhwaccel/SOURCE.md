@@ -14,6 +14,17 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.57, `riscos-reelhwaccel-devkit-0.2.57.tgz` (sha256
+  04374f4aa4458de26e0d59a6aaf87be173661ecc3545c57db67785883ecf97ea, dist/r110):
+  hwvideo 0.17: a stream whose picture size goes up part way no longer has
+  the ARMX6's VPU write past its picture buffers (every devkit before it
+  does: don't go back); the VPU decodes the next picture while one is
+  shown (0.2.56); 4K HEVC halved quicker (hevcdec 0.1.23), vcdec 0.4.20
+  (0.2.55). Patches 0021, 0027 and 0033 have the devkit's 0001, 0003 and
+  0004: a keyframe joined to its parameter sets once, not again at each
+  retry; a packet looked through only to its first slice; sched_yield
+  while nothing moves. 0023 is unchanged (the devkit's 0002 has a
+  `clear_frames` option we don't take). HWVideoIPU 0.02 unchanged.
 - Devkit 0.2.52, `riscos-reelhwaccel-devkit-0.2.52.tgz` (sha256
   14b959d78eb670f01ed8af9984ff60f05e346f1801176866565ecaf65bc5b21e, dist/r104,
   release v0.2.52): hwvideo 0.13, `hwvideo_frame_show` (a picture shown on the

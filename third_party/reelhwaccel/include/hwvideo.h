@@ -38,7 +38,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.13"
+#define HWVIDEO_VERSION "0.17"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0
@@ -140,7 +140,10 @@ int hwvideo_open(hwvideo **out, const hwvideo_config *c);
 const char *hwvideo_open_error(void);
 void hwvideo_get_caps(const hwvideo *d, hwvideo_caps *caps);
 
-/* stream decoders */
+/* stream decoders. HWVIDEO_AGAIN from a send: not taken, receive and send it again. (0.17) That includes an access
+   unit whose SPS changes the picture's size part way (a site changing quality): it's taken once every picture before
+   it has been received, and the frames after it are the new size (each frame's info says its own). hwvideo_send_eos
+   may say it too, then */
 int hwvideo_send(hwvideo *d, const void *data, size_t len, int64_t pts, int64_t dts, unsigned flags);
 int hwvideo_send_eos(hwvideo *d);
 int hwvideo_receive(hwvideo *d, hwvideo_frame **f);   /* a frame held until hwvideo_frame_release */
@@ -263,8 +266,9 @@ int hwvideo_frame_buffer(const hwvideo_frame *f, hwvideo_buffer *b);
    The ways, best first, each falling through to the next when it can't (hwvideo_show_why says why):
    - HWVIDEO_SHOW_GPU: the GPU converts and scales the frame where it is, straight onto the screen, through RISC3D's
      YUV present (RISC3D 0.18+: on the ARMX6 EtnaRender 0.28+ with the GC320, "Use the 2D core for video" ticked in
-     Configure's RISC3D page). Each picture buffer is imported once, for as long as it exists. The ARMX6's frames
-     (coda's) for now; video range only unless the driver takes full range. When the GPU refuses (the setting off,
+     Configure's RISC3D page). Each picture buffer is imported once, for as long as it exists. (0.14) Frames whose
+     buffer is I420 or NV12: the ARMX6's, and the VideoCore's (the Pi 4's V3DRender presents NV12 only: open with
+     config.layout NV12); video range only unless the driver takes full range. When the GPU refuses (the setting off,
      Turbo Graphics holding the core) it is asked again every 2 seconds.
    - HWVIDEO_SHOW_IPU2: the ARMX6's IPU2 (as hwvideo_frame_to_rgb_start), on a 32bpp screen with scaled_w a multiple
      of 8 and scaled_h even. One rectangle covering the whole scaled picture is converted straight onto the screen;

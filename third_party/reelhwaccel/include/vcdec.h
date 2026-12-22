@@ -44,7 +44,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCDEC_VERSION "0.4.18"
+#define VCDEC_VERSION "0.4.20"
 
 /* results */
 #define VCDEC_OK           0
@@ -220,6 +220,9 @@ typedef struct {
     int cached;
 } vcdec_buffer;
 int vcdec_hold_buffer(const vcdec_hold *hold, vcdec_buffer *b);
+/* (0.4.19) fn(base) called just before one of the output pools vcdec_hold_buffer describes is freed (hwvideo: a GPU's
+   import of it let go first); NULL for none. One for the program */
+void vcdec_set_pool_freeing(void (*fn)(void *base));
 
 /* Everything sent so far forgotten, and every picture not yet taken
    dropped (a seek): then send from a keyframe. After an EOS, the decoder is
