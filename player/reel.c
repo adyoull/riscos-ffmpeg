@@ -1068,7 +1068,7 @@ static int ipu_poll(void)
 #define EGL_PRESENT_RISCOS 0x3FFD
 #endif
 #define GP_CHECK_SWAPS 3                /* swaps before asking whether the GPU itself shows them */
-/* riscos-mesa 20.3.5-32's late presents: a window surface's presents (its
+/* riscos-mesa 20.3.5-33's late presents: a window surface's presents (its
    eglSwapBuffers and eglPresentImageRISCOS) return once queued, each
    waited for at the next, so the GPU shows one picture while the next is
    decoded (720p30 on the ARMX6: asleep 30% of the time, not 5%). The cost:

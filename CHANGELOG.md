@@ -5,6 +5,8 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not yet released
 
+- Built with riscos-mesa's 20.3.5-33 devkit (its SDL2, and the EGL additions
+  ReelEGL uses below; there was no lasting 20.3.5-32 release).
 - **Reel on the ARMX6: the VPU isn't waited for** (FFmpeg patch 0037,
   h264_reelhw's new option `wait`, 1 unless set). At 1080p Reel spent
   960 ms of every second inside one call, waiting for the VPU, and the
@@ -75,18 +77,18 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   centre), and bars above and below are cleared with one memset. ffegl's
   EGLImage sprite zeroes only its header, not the 8 MB of pixels swscale
   writes anyway (1080p).
-- **ReelEGL: late presents** (riscos-mesa 20.3.5-32's `EGL_PRESENT_LATE_RISCOS`)
+- **ReelEGL: late presents** (riscos-mesa 20.3.5-33's `EGL_PRESENT_LATE_RISCOS`)
   for the window's surface: each present is waited for at the next, so the
   GPU shows one picture while the next is decoded. `ReelEGL$PresentLate 0`
   leaves them off; older !MesaLibs ignore it.
 - **ReelEGL: pictures that fill the window presented by EGL itself**
-  (riscos-mesa 20.3.5-32test14's `eglPresentImageRISCOS`): on an ARMX6 the
+  (riscos-mesa 20.3.5-33's `eglPresentImageRISCOS`): on an ARMX6 the
   GC320 puts the VPU's picture straight into the screen, with no GL draw
   and no swap. The last picture shown is held for redraws. Pictures with
   bars, full screen, and anywhere EGL
   refuses (it's asked again after 2 seconds) are drawn with GL as before.
 - **ReelEGL: the VPU's pictures read by the GPU where they are** (riscos-mesa
-  20.3.5-32test10's `EGL_RISCOS_image_memory_yuv`; EtnaRender 0.26+ with
+  20.3.5-33's `EGL_RISCOS_image_memory_yuv`; EtnaRender 0.26+ with
   its 2D core on; riscos-reelhwaccel's `hwvideo_frame_buffer`). With GPU
   presentation on, on an ARMX6 decoding H.264 on the VPU, each picture is
   an EGLImage over the VPU's own buffer: one image a buffer, made once,

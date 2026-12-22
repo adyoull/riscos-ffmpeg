@@ -200,7 +200,7 @@ EGLBoolean eglDestroySurface(EGLDisplay d, EGLSurface s)
     free(mem); mem = NULL; fake_surfaces--; return EGL_TRUE;
 }
 EGLBoolean eglSwapInterval(EGLDisplay d, EGLint i) { fake_swap_interval = i; return EGL_TRUE; }
-/* riscos-mesa 20.3.5-32's late presents (EGL_PRESENT_LATE_RISCOS) on the GPU's surface */
+/* riscos-mesa 20.3.5-33's late presents (EGL_PRESENT_LATE_RISCOS) on the GPU's surface */
 int fake_gpu_late;
 EGLBoolean eglSurfaceAttrib(EGLDisplay d, EGLSurface s, EGLint attr, EGLint v)
 {

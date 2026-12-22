@@ -42,7 +42,7 @@
 #define FFV_PRESENT_RETRY 2000000        /* a refused present asked for again after this long (us) */
 #define FFV_FOURCC_YU12 0x32315559      /* DRM_FORMAT_YUV420: 'Y' 'U' '1' '2' */
 
-/* riscos-mesa's eglPresentImageRISCOS (20.3.5-32test13): a YUV image shown
+/* riscos-mesa's eglPresentImageRISCOS (20.3.5-33): a YUV image shown
    as the surface's picture, scaled to it, with no GL draw */
 typedef EGLBoolean (EGLAPIENTRYP FFVPresentImage)(EGLDisplay dpy, EGLSurface surface, EGLImageKHR image);
 

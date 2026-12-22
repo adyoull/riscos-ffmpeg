@@ -97,7 +97,7 @@ void ffegl_video_free(FFEGLVideo *g);
    tried, 0 if this EGL or GL can't (uploads only). Call it once, after
    ffegl_video_new, with the context current. */
 /* Where the picture fills the surface (no bars, nothing drawn over it)
-   and EGL has eglPresentImageRISCOS (riscos-mesa 20.3.5-32test13 and
+   and EGL has eglPresentImageRISCOS (riscos-mesa 20.3.5-33 and
    later; the ARMX6's GC320 writes it straight into the screen), the
    image is presented instead of drawn: ffegl_video_draw then returns
    FFEGL_VIDEO_PRESENTED, and the program must NOT call eglSwapBuffers for
