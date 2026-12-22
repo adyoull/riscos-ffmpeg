@@ -87,6 +87,7 @@ static void cur_changed(ReelCore *v);
 #define READ_BUDGET   64     /* packets read per reelcore_update at most */
 #define DECODE_BUDGET 8      /* video packets decoded per reelcore_update at most */
 #define VPU_CATCH_UP  0.05   /* seconds the ARMX6's VPU is fed back to back, behind (fill) */
+#define VPU_IN_HAND   2      /* pictures in hand with which it isn't looked at every null event (reelcore_idle_time) */
 #define VPK_MAX_BYTES (48 << 20)  /* video packets read ahead (for the sound) at most */
 #define LATE_SKIP     0.3    /* this far behind: skip decoding non-reference frames, */
 #define LATE_KEYS     1.5    /* this far: decode only keyframes, */
@@ -238,6 +239,8 @@ struct ReelCore {
     SwrContext *swr;
     int rate, bytes_per_sec;
     double audio_end;                  /* pts at the end of the queued sound; <0 = unknown */
+    double audio_in;                   /* pts at the end of the sound decoded; <0 = unknown (gap_before) */
+    double gap_left;                   /* seconds of silence still to queue for a gap in the sound (gap_feed) */
     int audio_clock;                   /* the sound is the clock */
     int stalled;                       /* the sound device stopped playing: no sound now */
     char audio_note[96];               /* why there's no sound, for reelcore_info */
@@ -357,7 +360,10 @@ struct ReelCore {
     unsigned clock_holds;              /* ... times it was */
     uint8_t *rect_buf;                 /* a layer's rectangle of the block's picture, blended in cached memory */
     unsigned rect_size;
-    int vmore;                         /* the video decoder has frames not taken yet (the queue was full) */
+    int vmore;                         /* the video decoder has frames not taken yet (the queue was full, or at the
+                                          end the VPU is still on them) */
+    int vpu_full;                      /* the ARMX6's VPU at work, and it can't take another packet: nothing to do
+                                          but look again (open_hw_h264's wait 0) */
     int64_t vc_drop;                   /* h264_vchiq's drop_before last set (INT64_MIN: off) */
     unsigned q_overflow;               /* pictures pushed out of a full queue (should never happen) */
     int auto_fast;                     /* too slow: deblocking off by itself (while fast is off) */
@@ -579,7 +585,8 @@ static unsigned ssb_unplayed(ReelCore *v)
         added *= SSB_BLOCK_BYTES;
         played *= SSB_BLOCK_BYTES;
     }
-    return added > played ? added - played : 0;
+    /* (both wrap at 4 GB, after 6 hours at 48 kHz: the difference doesn't) */
+    return (int)(added - played) > 0 ? added - played : 0;
 }
 
 /* Gives StreamManager whole blocks (all of it, padded, when FINAL), and
@@ -1126,6 +1133,12 @@ static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *co
     int rgb = 0, yuv = 0;
 #endif
     int bufs = 3 + keep + rgb + yuv;                       /* (+1: the IPU's) */
+    /* the i.MX6's VPU not waited for (patch 0037): at 1080p Reel spent 960 ms
+       of every second waiting in reelcore_update, and the desktop had the
+       rest. Its pictures are taken as they're done, between null events;
+       hwvideo's VPU goes on to the next as each is taken */
+    if (vpu)
+        av_dict_set_int(&opts, "wait", 0, 0);
     if (vpu && !rgb && !yuv)
         av_dict_set_int(&opts, "zero_copy", 0, 0);
     else
@@ -1455,7 +1468,9 @@ static int open_io_input(ReelCore *v, AVFormatContext **fc, struct NetIO *c)
 
 /* Opens one input: a file or an address, with the options network input
    needs (reconnecting, a timeout, a bigger socket buffer, the caller's HTTP
-   headers), and local playlists (HLS .m3u8) allowed to refer to addresses. */
+   headers), and local playlists (HLS .m3u8) allowed to refer to addresses.
+   Not the other way round: a playlist from the network naming files of
+   this machine. */
 static int open_input(ReelCore *v, AVFormatContext **fc, const char *url, const ReelCoreSource *src)
 {
     AVDictionary *o = NULL;
@@ -1464,7 +1479,8 @@ static int open_input(ReelCore *v, AVFormatContext **fc, const char *url, const 
         return AVERROR(ENOMEM);
     (*fc)->interrupt_callback.callback = net_interrupt;
     (*fc)->interrupt_callback.opaque = v->net;
-    av_dict_set(&o, "protocol_whitelist", "file,http,https,tcp,tls,crypto,data,httpproxy", 0);
+    av_dict_set(&o, "protocol_whitelist", reelcore_is_network(url) ? "http,https,tcp,tls,crypto,data,httpproxy"
+                                                                   : "file,http,https,tcp,tls,crypto,data,httpproxy", 0);
     if (reelcore_is_network(url)) {
         av_dict_set(&o, "reconnect", "1", 0);
         av_dict_set(&o, "reconnect_on_network_error", "1", 0);
@@ -2038,7 +2054,7 @@ static ReelCore *core_alloc(int flags)
     v->vs = v->as = -1;
     v->vst = v->ast = NULL;
     v->last_dec_pts = -1e9;
-    v->audio_end = -1;
+    v->audio_end = v->audio_in = -1;
     v->seek_target = v->aseek_target = -1;
     v->need_first = 1;
     v->clock_seen = -1e9;
@@ -2204,7 +2220,7 @@ int reelcore_ready(const ReelCore *v)
 {
     if (v->ready)
         return 1;
-    return v->net && net_state(v) < 0 ? -1 : 0;
+    return v->setup_state < 0 || (v->net && net_state(v) < 0) ? -1 : 0;
 }
 
 int reelcore_net(const ReelCore *v, ReelCoreNet *st)
@@ -3777,13 +3793,14 @@ static void got_audio(ReelCore *v, AVFrame *f)
 {
     int out_max;
     int n, bytes;
-    double pts = frame_pts(f, v->ast, v->audio_end >= 0 ? v->audio_end : 0);
+    double pts = frame_pts(f, v->ast, v->audio_in >= 0 ? v->audio_in : 0);
 
     if (v->aseek_target >= 0) {
         if (pts + f->nb_samples / (double)f->sample_rate < v->aseek_target)
             return;                       /* before the seek point */
         v->aseek_target = -1;
     }
+    v->audio_in = pts + f->nb_samples / (double)f->sample_rate;
     if (v->stalled || swr_follow(v, f) < 0)
         return;
     out_max = swr_get_out_samples(v->swr, f->nb_samples);
@@ -3802,6 +3819,87 @@ static void got_audio(ReelCore *v, AVFrame *f)
         tempo_feed(v, v->abuf, n);
     else {
         queue_sound(v, v->abuf, bytes);
+        v->audio_end += n / (double)v->rate;
+    }
+}
+
+/* ---- a gap in the sound (a recording that lost some, a part without any)
+
+   The sound is the clock, and it's counted by its samples: with nothing
+   played for the gap, the pictures were as late as the gap was long from
+   there on, until a seek. So silence is played for it, an AUDIO_GAP_STEP at
+   a time as the sound queued runs low. The same where the sound starts
+   later than the pictures, at the start or after a seek into a gap: the
+   clock started with the first sound, and the pictures before it were all
+   too late to be shown. */
+#define AUDIO_GAP      0.15   /* seconds between the sound decoded and the next packet: a gap (a decoder can hold a
+                                 frame back, under 0.1 s) */
+#define AUDIO_GAP_STEP 0.05
+#define AUDIO_GAP_SURE 10.0   /* longer than this, silence only if there are pictures in it; else both jump on
+                                 (recordings joined, a clock set): the clock jumps too */
+
+/* Pictures waiting to be decoded between FROM and TO */
+static int pictures_between(const ReelCore *v, double from, double to)
+{
+    for (int i = 0; i < v->vpk_n; i++) {
+        const AVPacket *p = v->vpk[(v->vpk_head + i) % v->vpk_cap];
+        double t = p->pts == AV_NOPTS_VALUE ? -1 : p->pts * av_q2d(v->vst->time_base);
+        if (t > from && t < to)
+            return 1;
+    }
+    return 0;
+}
+
+/* Is there a gap before p, the next sound packet? Then gap_left is set (or
+   the clock moved on). Not in AVI: its sound has no times, only a byte
+   rate, wrong for VBR MP3. */
+static int gap_before(ReelCore *v, const AVPacket *p)
+{
+    double pts, from = v->audio_in, gap;
+    if (!v->dev || v->stalled || p->pts == AV_NOPTS_VALUE || !strcmp(actx(v)->iformat->name, "avi"))
+        return 0;
+    if (from < 0 || v->audio_end < 0) {        /* the first since the start, or a seek */
+        if (v->duration <= 0 || v->afmt || v->fmt->start_time == AV_NOPTS_VALUE)
+            return 0;                          /* (live, or its own input: aligned as they're read) */
+        from = v->aseek_target >= 0 ? v->aseek_target : v->fmt->start_time / (double)AV_TIME_BASE;
+    }
+    pts = p->pts * av_q2d(v->ast->time_base);
+    gap = pts - from;
+    if (gap < AUDIO_GAP)
+        return 0;
+    if (v->audio_end < 0)
+        v->audio_end = from;
+    v->aseek_target = -1;
+    if (gap > AUDIO_GAP_SURE && !pictures_between(v, from + 1, pts - 1)) {
+        av_log(NULL, AV_LOG_INFO, "reelcore: the times jump on %.2f s at %.2f s: the clock too\n", gap, from);
+        v->audio_end += gap;
+        v->sm_valid = 0;
+    } else {
+        av_log(NULL, AV_LOG_INFO, "reelcore: no sound for %.2f s at %.2f s: silence\n", gap, from);
+        v->gap_left = gap;
+    }
+    v->audio_in = pts;
+    return 1;
+}
+
+/* A step of the gap's silence queued */
+static void gap_feed(ReelCore *v)
+{
+    double t = FFMIN(v->gap_left, AUDIO_GAP_STEP);
+    int n = (int)(t * v->rate + 0.5);
+    v->gap_left -= t;
+    if (n <= 0 || !v->dev || v->stalled) {     /* (the last bit; or no sound now: the timer is the clock) */
+        v->gap_left = 0;
+        return;
+    }
+    av_fast_malloc(&v->abuf, (unsigned *)&v->abuf_size, n * 4);
+    if (!v->abuf)
+        return;
+    memset(v->abuf, 0, n * 4);
+    if (v->tempo)
+        tempo_feed(v, v->abuf, n);
+    else {
+        queue_sound(v, v->abuf, n * 4);
         v->audio_end += n / (double)v->rate;
     }
 }
@@ -3934,7 +4032,13 @@ static void audio_drain(ReelCore *v)
     AVPacket *p;
     if (!v->adec)
         return;
-    while (v->apk_n && (!v->dev || v->stalled || queued_audio_est(v) < v->ahead) && (p = apk_pop(v)) != NULL) {
+    while (v->apk_n && (!v->dev || v->stalled || queued_audio_est(v) < v->ahead)) {
+        if (v->gap_left > 0) {
+            gap_feed(v);
+            continue;
+        }
+        if (gap_before(v, v->apk[v->apk_head]) || (p = apk_pop(v)) == NULL)
+            continue;
         decode(v, v->adec, p, 0);
         pkt_give_back(v, &p);
     }
@@ -3981,7 +4085,7 @@ static int vc_room(const ReelCore *v)
 static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
 {
     if (video)
-        v->vmore = 0;
+        v->vmore = v->vpu_full = 0;
     for (;;) {
         int ret;
         rgb_advance(v);                    /* (the IPU's next tile started, while decoding goes on) */
@@ -4004,8 +4108,13 @@ static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
             }
             return 1;
         }
+        if (ret == AVERROR(EAGAIN)) {
+            if (video && v->vc_vpu && v->vflushed)
+                v->vmore = v->vpu_full = 1;    /* (the end sent, the VPU not done: looked at again) */
+            return 0;
+        }
         if (ret < 0)
-            return ret == AVERROR(EAGAIN) ? 0 : ret;
+            return ret;
         if (video) got_video(v, v->frame); else got_audio(v, v->frame);
         av_frame_unref(v->frame);
     }
@@ -4013,7 +4122,7 @@ static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
 
 /* 1 if the decoder took pkt, 0 if it's to be sent again later (its input
    full and the pictures waiting are QROOM, or its input still full after
-   16 tries) */
+   16 tries; the ARMX6's VPU, which doesn't wait, after one) */
 static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int video)
 {
     int ret, r = 0;
@@ -4028,7 +4137,7 @@ static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int vi
     /* A decoder whose input is full (the VideoCore's) refuses the packet
        for now: take its frames, then the packet again (the ARM's decoders
        always take it) */
-    for (int tries = 0; !r && ret == AVERROR(EAGAIN) && tries < 16; tries++) {
+    for (int tries = 0; !r && ret == AVERROR(EAGAIN) && tries < (v->vc_vpu ? 1 : 16); tries++) {
         if ((r = receive_all(v, dec, video)) != 0)
             break;
         {
@@ -4038,9 +4147,11 @@ static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int vi
                 v->t_send += av_gettime_relative() - ts;
         }
     }
-    if (ret == AVERROR(EAGAIN) && (r == 2 || (r == 0 && video)))
+    if (ret == AVERROR(EAGAIN) && (r == 2 || (r == 0 && video))) {
+        v->vpu_full = r == 0 && v->vc_vpu;
         return 0;                          /* kept for later: the queue full, or the decoder's input
                                               still full after 16 tries (it was taken as sent, and lost) */
+    }
     if (!r && (ret >= 0 || ret == AVERROR_EOF || ret == AVERROR(EAGAIN)))
         r = receive_all(v, dec, video);
     else if (!r && ret < 0)
@@ -4537,14 +4648,14 @@ static void hw_fallback(ReelCore *v)
     pre_stop(v);
     if (!c) {
         av_log(NULL, AV_LOG_ERROR, "reelcore: no ARM decoder to take over from %s\n", who);
-        v->vc = v->hb = 0;
+        v->vc = v->vc_vpu = v->hb = 0;
         return;
     }
     reelcore_draw_hw_stop(v);
     avcodec_free_context(&v->vdec);
     v->vdec = c;
     v->vmore = 0;
-    v->vc = v->hb = 0;
+    v->vc = v->vc_vpu = v->vpu_full = v->hb = 0;
     v->skipping = v->seek_skip = 0;        /* (hb_skip's: the new decoder skips nothing yet) */
     v->hb_wait = v->slip = 0;
     v->behind_since = 0;
@@ -4736,6 +4847,13 @@ static double reelcore_idle_time_play(ReelCore *v)
        the stats panel from 12-18 pictures a second to 9 (0.1.25-opt6) */
     if (v->hb_wait && v->qn && v->qpts[0] <= clock_now(v))
         return 0;                          /* (not after a slip, a seek, a pause: none due then) */
+    /* the ARMX6's VPU busy, with pictures in hand: a centisecond asleep at a
+       time (with fewer it's looked at each null event, so that its next
+       picture is started as soon as one is done) */
+    if (v->vpu_full && v->qn >= VPU_IN_HAND) {
+        due = (v->qpts[0] - clock_now(v)) / v->speed;
+        return due < 0 ? 0 : FFMIN(due, 0.01);
+    }
     /* pictures still to decode */
     if (v->qn < pics_wanted(v) && (v->vpk_n || !v->eof_demux || !v->vflushed || v->vmore))
         return 0;
@@ -4985,7 +5103,8 @@ static void seek_restart(ReelCore *v, int64_t ts, double seconds)
         tempo_open(v);                    /* and atempo */
     clear_queue(v);
     deint_close(v);                       /* the pictures it held are from before */
-    v->audio_end = -1;
+    v->audio_end = v->audio_in = -1;
+    v->gap_left = 0;
     v->audio_clock = v->dev != 0 && !v->stalled;
     v->stall_since = 0;
     v->sm_valid = 0;
@@ -5050,7 +5169,7 @@ int reelcore_seek(ReelCore *v, double seconds)
     /* what was read and decoded from the old place */
     pre_stop(v);                           /* (nothing of the block's in use while it's flushed) */
     avcodec_flush_buffers(v->vdec);
-    v->vmore = 0;
+    v->vmore = v->vpu_full = 0;
     if (v->vc || v->hb)
         vc_drop(v);                        /* (the pictures before the seek's) */
     if (v->adec)
@@ -6456,10 +6575,23 @@ static void sub_render(ReelCore *v, int dw, int dh)
 
 /* ---- subtitle tracks: the file's streams, then files added ---- */
 
+/* Stream s of the picture's input read, or not: v->fmt, and the input
+   opened again in its place after a live stream stopped (net_reopen), whose
+   packets are the ones read from then on */
+static void sub_read_stream(ReelCore *v, int s, enum AVDiscard discard)
+{
+    AVFormatContext *now = v->net ? v->net->vread : NULL;
+    if (s < 0)
+        return;
+    if (v->fmt && s < (int)v->fmt->nb_streams)
+        v->fmt->streams[s]->discard = discard;
+    if (now && now != v->fmt && s < (int)now->nb_streams)
+        now->streams[s]->discard = discard;
+}
+
 static void sub_close_track(ReelCore *v)
 {
-    if (v->sub_stream >= 0 && v->fmt && v->sub_stream < (int)v->fmt->nb_streams)
-        v->fmt->streams[v->sub_stream]->discard = AVDISCARD_ALL;
+    sub_read_stream(v, v->sub_stream, AVDISCARD_ALL);
     v->sub_stream = -1;
     avcodec_free_context(&v->sdec);
     sub_file_free(v);
@@ -6914,7 +7046,7 @@ int reelcore_set_subtitle_track(ReelCore *v, int i)
             return AVERROR_DECODER_NOT_FOUND;
         }
         v->sub_stream = v->sub_tracks[i].stream;
-        st->discard = AVDISCARD_DEFAULT;
+        sub_read_stream(v, v->sub_stream, AVDISCARD_DEFAULT);
     }
     /* its packets from here: read from the picture shown again */
     if (v->cur && !v->need_first)
@@ -6977,9 +7109,10 @@ int reelcore_chapters(const ReelCore *v) { return v->ready ? (int)v->fmt->nb_cha
 double reelcore_chapter_start(const ReelCore *v, int i)
 {
     const AVChapter *c;
-    double start = v->fmt->start_time != AV_NOPTS_VALUE ? v->fmt->start_time / (double)AV_TIME_BASE : 0;
+    double start;
     if (!v->ready || i < 0 || i >= (int)v->fmt->nb_chapters)
         return -1;
+    start = v->fmt->start_time != AV_NOPTS_VALUE ? v->fmt->start_time / (double)AV_TIME_BASE : 0;
     c = v->fmt->chapters[i];
     return FFMAX(0, c->start * av_q2d(c->time_base) - start);
 }
@@ -7009,18 +7142,27 @@ int reelcore_chapter_at(const ReelCore *v, double pos)
 
 /* ----------------------------------------------------------- frame steps */
 
+/* The ARMX6's VPU waited for, or not (as playing: open_hw_h264) */
+static void vpu_wait(ReelCore *v, int on)
+{
+    if (v->vc && v->vc_vpu)
+        av_opt_set_int(v->vdec, "wait", on, AV_OPT_SEARCH_CHILDREN);
+}
+
 int reelcore_step(ReelCore *v)
 {
     if (!v->ready || !v->paused)
         return AVERROR(EINVAL);
     if (v->need_first)
         return reelcore_update(v);
+    vpu_wait(v, 1);                        /* (one key press, one picture: waited for) */
     for (int tries = 0; !v->qn && tries < 200; tries++) {
         int before = v->n_decoded;
         fill(v);
         if (!v->qn && v->eof_demux && v->vflushed && v->n_decoded == before && !v->vpk_n)
             break;
     }
+    vpu_wait(v, 0);
     if (!v->qn)
         return REELCORE_SAME_FRAME;
     if (v->cur)

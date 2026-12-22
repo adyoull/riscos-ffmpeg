@@ -27,7 +27,10 @@
  *     probe) its frames are copied out (zero_copy 0), on a Pi not; and
  *     reelcore_poll_decoder between pictures (as Reel calls it) queues
  *     the pictures the VPU has finished; behind, the VPU is told to skip
- *     non-reference pictures (skip_frame NONREF). (Absent from the host's FFmpeg otherwise, as from a
+ *     non-reference pictures (skip_frame NONREF);
+ *   - the VPU isn't waited for (patch 0037's wait 0, vpu_run here): every
+ *     picture shown and the end reached with AVERROR(EAGAIN) meaning "not
+ *     yet", some sleep between pictures, and a step waited for. (Absent from the host's FFmpeg otherwise, as from a
  *     build without hwvideo.)
  * Media info says which decoder it is, and so do the stats (Reel's
  * picture panel and Media info's Decoded row).
@@ -67,6 +70,12 @@ static int poll_gained;                      /* ... pictures it queued */
    a later call (the call that finds it done); this one starts the next */
 static int vpu_async;
 static AVFrame *vpu_held;
+/* ... with a time for each run (fake seconds; 0: none), a queue of
+   VPU_QUEUE packets, and AVERROR(EAGAIN) until a run is done, at the end of
+   the stream too: patch 0037's wait 0 (1: the time passes in the call) */
+#define VPU_QUEUE 8
+static double vpu_run, vpu_ready;
+static int vpu_in, vpu_wait_opt = -1;
 #ifdef REELCORE_HWVIDEO
 /* hwvideo's probe, for the backend h264_reelhw would use: this one */
 #include <hwvideo.h>
@@ -371,6 +380,10 @@ int __wrap_av_opt_set_int(void *obj, const char *name, int64_t val, int flags)
         drop_sets++;
         return 0;
     }
+    if (obj && obj == vc_ctx && !strcmp(name, "wait")) {
+        vpu_wait_opt = val;
+        return 0;
+    }
     return __real_av_opt_set_int(obj, name, val, flags);
 }
 
@@ -389,6 +402,8 @@ static void stash_clear(void)
     while (stash_n)
         av_frame_free(&stash[--stash_n]);
     releasing = 0;
+    vpu_in = 0;
+    vpu_ready = 0;
 }
 
 const AVCodec *__real_avcodec_find_decoder_by_name(const char *name);
@@ -443,6 +458,8 @@ int __wrap_avcodec_open2(AVCodecContext *c, const AVCodec *codec, AVDictionary *
         {
             AVDictionaryEntry *ez = o && *o ? av_dict_get(*o, "zero_copy", NULL, 0) : NULL;
             zero_copy = ez ? atoi(ez->value) : -1;
+            ez = o && *o ? av_dict_get(*o, "wait", NULL, 0) : NULL;
+            vpu_wait_opt = ez ? atoi(ez->value) : -1;
         }
         output_8bit = e8 ? atoi(e8->value) : -1;
         output_hw = eh ? atoi(eh->value) : -1;
@@ -484,6 +501,14 @@ int __wrap_avcodec_send_packet(AVCodecContext *c, const AVPacket *p)
         return fail_err;
     if (c == vc_ctx && burst && releasing)
         return AVERROR(EAGAIN);              /* its input full while it hands pictures over */
+    if (c == vc_ctx && p && vpu_run > 0) {
+        int sent;
+        if (vpu_in >= VPU_QUEUE)
+            return AVERROR(EAGAIN);
+        sent = __real_avcodec_send_packet(c, p);
+        vpu_in += sent >= 0;
+        return sent;
+    }
     if (c == vc_ctx && p && refuse_many) {
         if (++refused_n <= refuse_many)
             return AVERROR(EAGAIN);          /* (more than reelcore's 16 tries in one go) */
@@ -513,6 +538,29 @@ int __wrap_avcodec_receive_frame(AVCodecContext *c, AVFrame *f)
         if (r < 0)
             av_frame_free(&vpu_held);
         return r < 0 ? r : AVERROR(EAGAIN);  /* (started: done by the next call) */
+    }
+    if (c == vc_ctx && vpu_run > 0) {
+        for (;;) {
+            AVFrame *t = av_frame_alloc();
+            r = __real_avcodec_receive_frame(c, t);
+            if (r < 0) {
+                av_frame_free(&t);
+                break;
+            }
+            stash[stash_n++] = t;
+        }
+        if (!stash_n)
+            return r;
+        if (vpu_wait_opt && fake_time < vpu_ready)
+            fake_time = vpu_ready;
+        if (fake_time < vpu_ready)
+            return AVERROR(EAGAIN);
+        av_frame_move_ref(f, stash[0]);
+        av_frame_free(&stash[0]);
+        memmove(stash, stash + 1, --stash_n * sizeof stash[0]);
+        vpu_in--;
+        vpu_ready = fake_time + vpu_run;     /* (the next run) */
+        return 0;
     }
     if (c == vc_ctx && burst) {
         for (;;) {
@@ -655,6 +703,8 @@ static double seek_at = -1, seek_to, slow;   /* slow: the time each picture show
 
 static double hiccup_at = -1;               /* the desktop busy 0.3 s this far in: the queue empties */
 static double hiccup_len = 0.3;
+static int sleeps;                           /* asleep as Reel sleeps: whole centiseconds of reelcore_idle_time ... */
+static int looks;                            /* ... the updates it took */
 static int idle_long;                        /* a picture left for the block, and reelcore_idle_time 10 ms or more */
 static void play(const char *clip, int flags, run_t *out)
 {
@@ -734,7 +784,11 @@ static void play(const char *clip, int flags, run_t *out)
             reelcore_stats(v, &st);
             out->decoder_early = st.decoder;  /* (what the stats say while it plays) */
         }
-        fake_time += 0.002;
+        {
+            int cs = sleeps ? (int)(reelcore_idle_time(v) * 100) : 0;
+            fake_time += cs ? cs / 100.0 : 0.002;
+            looks++;
+        }
     }
     reelcore_stats(v, &st);
     out->end = r == REELCORE_END;
@@ -779,6 +833,26 @@ long __wrap_sysconf(int name)
 {
     return name == _SC_NPROCESSORS_ONLN ? cpus : __real_sysconf(name);
 }
+
+#ifdef REELCORE_HWVIDEO
+/* Steps while paused, more than are in hand: a picture each */
+static void step_check(const char *clip)
+{
+    ReelCore *v = reelcore_open(clip, REELCORE_NO_AUDIO);
+    int got = 0;
+    CHECK(v != NULL, "open %s", clip);
+    if (!v)
+        return;
+    for (int i = 0; i < 1000 && reelcore_update(v) != REELCORE_NEW_FRAME; i++)
+        fake_time += 0.002;
+    reelcore_pause(v, 1);
+    for (int i = 0; i < 12; i++)
+        got += reelcore_step(v) == REELCORE_NEW_FRAME;
+    printf("  ... stepped while paused: %d of 12 pictures\n", got);
+    CHECK(got == 12, "steps with wait 0: %d of 12 gave a picture", got);
+    reelcore_close(v);
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -1037,8 +1111,24 @@ int main(int argc, char **argv)
     CHECK(a.end && a.skip_spells > 0 && a.max_skip == 1 && a.shown > 0,
           "h264_reelhw on coda, slow: end %d, %u skip spells, skip level %d (want 1), %u shown", a.end, a.skip_spells,
           a.max_skip, a.shown);
+    /* ... not waited for: 20 ms a picture (720p), 40 ms between them */
+    vpu_run = 0.02;
+    sleeps = 1;
+    looks = 0;
+    play(argv[1], 0, &a);
+    printf("  h264_reelhw on coda, wait %d, 20 ms a picture: %u shown, %u late, end %d, %d looks\n", vpu_wait_opt, a.shown, a.late,
+           a.end, looks);
+    CHECK(vpu_wait_opt == 0 && a.end && a.decoded == ref.decoded && a.shown + a.late == ref.shown + ref.late && a.late < 3 &&
+          !fell_back, "wait 0: asked %d, end %d, %u decoded (%u), %u shown, %u late", vpu_wait_opt, a.end, a.decoded, ref.decoded,
+          a.shown, a.late);
+    CHECK(looks < (int)a.decoded * 8, "wait 0: %d looks for %u pictures: no sleep between", looks, a.decoded);
+    sleeps = 0;
+    step_check(argv[1]);
+    vpu_run = 0;
+    CHECK(vpu_wait_opt == 0, "wait left at %d after the steps", vpu_wait_opt);
     fake_backend = "vcdec";
     play(argv[1], 0, &a);
+    CHECK(vpu_wait_opt == -1, "h264_reelhw on vcdec: wait %d asked", vpu_wait_opt);
     printf("  h264_reelhw on vcdec: decoder %s, zero_copy %d, out_buffers %d\n", decoder_line(a.info), zero_copy, out_buffers);
     CHECK(!strcmp(decoder_line(a.info), "VideoCore (h264_reelhw)") && zero_copy == -1 && out_buffers == 9 &&
           a.decoder == REELCORE_DECODER_VIDEOCORE, "h264_reelhw on vcdec: '%s', zero_copy %d, out_buffers %d, stats %d",

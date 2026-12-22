@@ -298,13 +298,13 @@ static int script(int *b)
 }
 
 /* the phases after the first drop */
-enum { P_PLAY1, P_VOLUME, P_SPEED, P_SPEEDPLAY, P_SPEEDBACK, P_PICFILL, P_PICFIT, P_DEINT, P_FAST, P_AB, P_ABPLAY, P_ABOFF,
-       P_INFO, P_INFOPLAY, P_INFOCLOSE, P_PANEL, P_PANELOFF, P_PAUSE, P_PAUSED, P_RESUME, P_PLAY2, P_SEEKBAR, P_PLAY3, P_FULL, P_PLAYFULL, P_PTRHIDE,
+enum { P_PLAY1, P_VOLUME, P_SPEED, P_SPEEDPLAY, P_SPEEDBACK, P_PICFILL, P_PICFIT, P_DEINT, P_FAST, P_AB, P_ABPLAY, P_ABOFF, P_ABLATE,
+       P_INFO, P_INFOPLAY, P_INFOCLOSE, P_PANEL, P_PANELOFF, P_PAUSE, P_PAUSED, P_PAUSEDSEEK, P_RESUME, P_PLAY2, P_SEEKBAR, P_PLAY3, P_FULL, P_PLAYFULL, P_PTRHIDE,
        P_FULLWAIT, P_LOGFLUSH, P_VSYNCOFF, P_UNFULL, P_RESIZE, P_RENDER, P_GRIP, P_SIZEHALF, P_SIZEFIT, P_SIZEACTUAL, P_SIZE180, P_PLAY4, P_DROP2, P_PLAY5, P_LIST,
        P_MINI, P_MINIPLAY, P_ONTOP, P_MINIMOVE, P_MINIGRIP, P_MINIBACK, P_DIR, P_OPEN_OTHER, P_OPEN_VIDEO, P_PLAY6, P_SUBDROP, P_SUBHIDE, P_SUBSHOW, P_SUBNEXT, P_STEP, P_STEPPLAY, P_OVLREFUSE, P_OVLMODE, P_OVLPLAY, P_OVLWAIT, P_OVLREDRAW, P_OVLCOVER, P_OVLUNCOVER,
        P_OVLPAUSE, P_OVLRESUME, P_OVLFEWER, P_OVLEGLOFF, P_OVLOFF,
        P_GPUON, P_GPUWAPLAY, P_GPUOLDMESA, P_GPUPLAY, P_GPUCLICK, P_GPUREDRAW, P_GPUFULL, P_GPUFULLREDRAW, P_GPUUNFULL, P_GPUNOPRES, P_GPUOFF, P_URL, P_URLOPENING, P_URLPLAY, P_CLOSE, P_URLFILE,
-       P_URLFILEOPENING, P_URLFILEPLAY, P_URLBAD, P_HLSREL, P_HLSRELOPENING, P_ARGURL, P_CLOSE2, P_SOUNDKEY, P_TYPES, P_VOLKEYS, P_FULLSTART,
+       P_URLFILEOPENING, P_URLFILEFULL, P_URLFILEPLAY, P_URLBAD, P_HLSREL, P_HLSRELOPENING, P_ARGURL, P_CLOSE2, P_SOUNDKEY, P_TYPES, P_VOLKEYS, P_FULLSTART,
        P_SUBSBESIDE, P_SUBCS, P_SUBCSAUTO, P_QUIT };
 static int phase = -1, phase_step;
 /* the phases that play (deliver nulls) */
@@ -524,6 +524,34 @@ static int next_event(int *b)
                 CHECK(reel_test_ab(&a, &bb) == 0, "A-B repeat not off");
             }
             break;
+        case P_ABLATE: {                                              /* A further from a key frame than reelcore reads in one look */
+            static double was;
+            static int moved;
+            if (phase_step == 0) {
+                phase_step++;
+                click(b, sx(WIN, icon_box[3][0] + (icon_box[3][2] - icon_box[3][0]) * 7 / 10), st(WIN)[2] + 30, 4, WIN, 3);
+                return 6;
+            }
+            if (phase_step == 11 || phase_step == 32) { phase_step++; key_event(b, WIN, 'a'); return 8; }
+            if (phase_step == 33) moved = 0;
+            if (reelcore_position(v) != was) { was = reelcore_position(v); moved++; }
+            if (phase_step < 120) { phase_step++; fake_time += 0.02; return 0; }
+            if (phase_step++ == 120) {
+                double a, bb;
+                int ab = reel_test_ab(&a, &bb);
+                printf("  A-B repeat, %.2f to %.2f s, the key frame at 0: %d pictures in 1.7 s\n", a, bb, moved);
+                CHECK(ab == 2 && a > 3 && moved > 25, "A-B repeat far from a key frame: state %d, A %.2f, %d pictures in 1.7 s", ab, a,
+                      moved);
+                key_event(b, WIN, 'a');
+                return 8;
+            }
+            if (phase_step == 122) {                                  /* (as it was for the next phases) */
+                phase_step++;
+                click(b, sx(WIN, icon_box[3][0] + 60), st(WIN)[2] + 30, 4, WIN, 3);
+                return 6;
+            }
+            break;
+        }
         case P_INFO:                                                  /* I: the media info window */
             if (phase_step == 0) { phase_step++; memset(b, 0, 28); b[0] = WIN; b[6] = 'i'; return 8; }
             if (phase_step++ == 1) { info_seen[0] = 0; memset(b, 0, 44); b[0] = INFO; return 1; }   /* its redraw */
@@ -606,6 +634,24 @@ static int next_event(int *b)
             if (phase_step++ < 3) { fake_time += 0.5; memset(b, 0, 44); b[0] = WIN; return 1; }   /* redraws */
             CHECK(v && reelcore_position(v) == pos_before, "moved while paused");
             break;
+        case P_PAUSEDSEEK: {                                          /* the position bar and a key, paused: the picture there, now */
+            double p = reelcore_position(v);
+            if (phase_step == 0) {
+                phase_step++;
+                click(b, sx(WIN, (icon_box[3][0] + icon_box[3][2]) / 2), st(WIN)[2] + 30, 4, WIN, 3);
+                return 6;
+            }
+            if (phase_step == 1) {
+                phase_step++;
+                CHECK(p > 2.5 && p < 3.5 && reelcore_paused(v), "paused, the position bar's middle: at %.2f", p);
+                check_picture("paused, after a seek");
+                key_event(b, WIN, 0x18C);                             /* Left */
+                return 8;
+            }
+            CHECK(p == 0 && reelcore_paused(v), "paused, Left: at %.2f", p);
+            check_picture("paused, after Left");
+            break;
+        }
         case P_RESUME:
             if (phase_step++ == 0) { memset(b, 0, 28); b[0] = WIN; b[6] = ' '; return 8; }   /* Space */
             CHECK(v && !reelcore_paused(v), "Space didn't resume");
@@ -1635,10 +1681,25 @@ static int next_event(int *b)
             printf("  %s opened after %d nulls\n", phase == P_URLOPENING ? "the address" : "yt-dlp -g's two addresses", phase_step);
             break;
         }
+        case P_URLFILEFULL:                                           /* Full screen at start (set in P_URLFILE) */
+            if (!base_url)
+                break;
+            if (phase_step == 0) {
+                phase_step++;
+                CHECK(reel_test_fullscreen(), "Full screen at start: not after a window that said Opening");
+                key_event(b, reel_test_fullscreen() ? FULL : WIN, 'f');
+                return 8;
+            }
+            if (phase_step == 1) { phase_step++; click(b, 1000, 40, 2, -2, 1); return 6; }
+            if (phase_step == 2) { phase_step++; b[0] = 4; b[1] = -1; return 9; }
+            CHECK(!reel_test_fullscreen(), "f: still full screen");
+            break;
         case P_URLFILE:                                               /* yt-dlp -g's output dropped, nothing playing */
             if (!base_url)
                 break;
-            if (phase_step++ == 0) {
+            if (phase_step == 0) { phase_step++; click(b, 1000, 40, 2, -2, 1); return 6; }   /* Full screen at start on */
+            if (phase_step == 1) { phase_step++; b[0] = 4; b[1] = -1; return 9; }
+            if (phase_step++ == 2) {
                 FILE *f;
                 strcpy(scrap, "/tmp/reel_ytdlpXXXXXX");
                 close(mkstemp(scrap));

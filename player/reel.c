@@ -3429,7 +3429,7 @@ static void opening_tick(void)
 static void opened(ReelCore *v, const source_t *src)
 {
     int vw, vh, w, h, maxw, maxh, st[9];
-    int was_open = S.v != NULL || S.opening_win;
+    int playing = S.v != NULL, was_open = playing || S.opening_win;   /* (the window: a video's, or "Opening") */
 
     resume_note();                      /* where the one playing now was */
     if (S.v) {                          /* replace what was playing, keep the window */
@@ -3511,7 +3511,7 @@ static void opened(ReelCore *v, const source_t *src)
     force_redraw(S.win, 0, -8192, 8192, 0);
     update_controls(1);
     set_caret(S.win);
-    if (S.full_start && !was_open)      /* Full screen at start (the icon bar menu) */
+    if (S.full_start && !playing)       /* Full screen at start (the icon bar menu) */
         set_fullscreen(1);
 }
 
@@ -3857,6 +3857,31 @@ static const char *decoder_name(const ReelCoreStats *st, int longer)
     return name;
 }
 
+/* The pictures since P put on the screen without the ARM converting them,
+   and by what (the ARMX6's IPU2 or GPU, ReelEGL's GPU from the decoder's
+   memory); NULL: converted, or sent to the GPU */
+static const char *shown_without_arm(const ReelCoreStats *st, const ReelCoreStats *p)
+{
+#ifdef REEL_EGL
+    (void)st; (void)p;
+    if (gp.surf != EGL_NO_SURFACE && gp.vid && gp.images) {
+        static FFEGLVideoCounts was;
+        FFEGLVideoCounts c;
+        int more;
+        ffegl_video_counts(gp.vid, &c);
+        more = c.images + c.presents != was.images + was.presents;
+        was = c;
+        if (more)
+            return "the GPU";
+    }
+    return NULL;
+#else
+    if (st->hw_rgb <= p->hw_rgb)
+        return NULL;
+    return st->hw_way == REELCORE_HW_WAY_GPU ? "the GPU" : st->hw_way == REELCORE_HW_WAY_IPU2 ? "IPU2" : NULL;
+#endif
+}
+
 static const char *const stat_labels[] = {
     "Position", "Clock", "Pictures shown", "Decoded", "Decoding load", "Frame skipping",
     "Converting", "Deinterlacing", "Drawing", "Waiting", "Sound", "Reading", "Desktop", "Playback"
@@ -3899,6 +3924,7 @@ static void info_stats(void)
     double dt = (t - info_prev_cs) / 100.0;
     unsigned dec, shown, late, draws;
     double dtime;
+    const char *by;
 
     if (!S.v || info_stats_at + N_STATS > info_n)
         return;
@@ -3910,6 +3936,7 @@ static void info_stats(void)
     late = st.late - info_prev.late;
     dtime = st.decode_time - info_prev.decode_time;
     draws = S.draw_n - info_prev_draw_n;
+    by = ov.shown ? NULL : shown_without_arm(&st, &info_prev);
 
     format_time(pos, sizeof(pos), st.position);
     format_time(dur, sizeof(dur), reelcore_duration(S.v));
@@ -3952,6 +3979,14 @@ static void info_stats(void)
             snprintf(r[6].value, sizeof(r[6].value), "%.1f ms a picture: copied as YV12 %dx%d; the display "
                      "scales it and makes it RGB", (st.convert_time - info_prev.convert_time) * 1000 / conv,
                      st.convert_w, st.convert_h);
+        else if (by)
+            snprintf(r[6].value, sizeof(r[6].value), "%.1f ms a picture, by %s from the decoder's memory (nothing on the ARM)",
+                     (st.convert_time - info_prev.convert_time) * 1000 / conv, by);
+#ifdef REEL_EGL
+        else if (gp.surf != EGL_NO_SURFACE)
+            snprintf(r[6].value, sizeof(r[6].value), "%.1f ms a picture: sent to the GPU, which scales it and makes it RGB",
+                     (st.convert_time - info_prev.convert_time) * 1000 / conv);
+#endif
         else
             snprintf(r[6].value, sizeof(r[6].value), "%.1f ms a picture, to %dx%d (%sswscale%s)",
                      (st.convert_time - info_prev.convert_time) * 1000 / conv, st.convert_w, st.convert_h,
@@ -3993,7 +4028,7 @@ static void info_stats(void)
                  S.fullscreen ? (!S.vsync ? "EGL screen surface, direct" : "EGL screen surface, vsync")
                               : "EGL work area surface, with converting"
 #else
-                 "OS_SpriteOp, with converting"
+                 by ? "straight to the screen, with converting" : "OS_SpriteOp, with converting"
 #endif
                  , why ? "; " : "", why ? why : "");
     }
@@ -4544,13 +4579,15 @@ static void panel_toggle(void)
 /* Paused (no null events): after a seek or step, the picture there, now */
 static void paused_redraw(void);
 
+#define PAUSED_WAIT_CS     2000         /* back to a key frame and on: at most 20 s */
+#define PAUSED_WAIT_NET_CS 300          /* ... from the network: 3 s (then it's shown on Play, as it comes) */
 static void paused_show(void)
 {
-    int t0 = now_cs(), glass = 0;
+    int t0 = now_cs(), glass = 0, most = S.cur.url && reelcore_is_network(S.cur.url) ? PAUSED_WAIT_NET_CS : PAUSED_WAIT_CS;
     _kernel_swi_regs r;
     if (!S.v || !reelcore_paused(S.v))
         return;
-    while (now_cs() - t0 < 2000) {      /* back to a key frame and on: at most 20 s */
+    while (now_cs() - t0 < most) {
         int ret = reelcore_update(S.v);
         if (ret == REELCORE_NEW_FRAME || ret == REELCORE_END || ret < 0)
             break;
@@ -4717,7 +4754,7 @@ static void frame_step(int dir)
 /* ---- menus -------------------------------------------------------------------- */
 
 /* Menu items have indirected text, so they can be long (file names) */
-#define MENU_MAX 24
+#define MENU_MAX 100
 typedef struct { int flags, sub, iflags; char *text; const char *valid; int len; } item_t;
 typedef struct {
     char title[12];
@@ -4727,6 +4764,7 @@ typedef struct {
 } menu_t;
 static menu_t menu, m_pic, m_speed, m_track, m_list, m_deint, m_size, m_subs, m_chap, m_types, m_cs;
 static char menu_text[10][MENU_MAX][72];
+static int chap_first, list_first;      /* the first chapter, and file, in their menus (menu_first) */
 static int subs_cs_item = -1;           /* the Subtitles menu's Character set */
 static int menu_is_bar;                 /* the open menu: 1 icon bar, 0 window */
 static int menu_x, menu_y;
@@ -4764,6 +4802,16 @@ static void menu_add(menu_t *m, int which, int *n, const char *text, int tick, c
     if (w > m->width)
         m->width = w;
     (*n)++;
+}
+
+/* n things for a menu with room for ROOM: the first shown, the current one
+   among them */
+static int menu_first(int n, int cur, int room)
+{
+    int first = cur - room / 2;
+    if (first > n - room)
+        first = n - room;
+    return first < 0 ? 0 : first;
 }
 
 static void menu_end(menu_t *m, int n)
@@ -5108,7 +5156,8 @@ static void menu_open(int bar, int x, int y)
         k = 0;
         {
             int nc = S.v ? reelcore_chapters(S.v) : 0, cur = nc ? reelcore_chapter_at(S.v, reelcore_position(S.v)) : -1;
-            for (int i = 0; i < nc && k < MENU_MAX; i++) {
+            chap_first = menu_first(nc, cur, MENU_MAX);
+            for (int i = chap_first; i < nc && k < MENU_MAX; i++) {
                 char name[48], tm[16];
                 reelcore_chapter_title(S.v, i, name, sizeof(name));
                 format_time(tm, sizeof(tm), reelcore_chapter_start(S.v, i));
@@ -5119,7 +5168,8 @@ static void menu_open(int bar, int x, int y)
         menu_end(&m_chap, k);
         menu_start(&m_list, "Playlist");
         k = 0;
-        for (int i = 0; i < S.list_n && i < MENU_MAX - 1; i++)
+        list_first = menu_first(S.list_n, S.list_i, MENU_MAX - 1);
+        for (int i = list_first; i < S.list_n && k < MENU_MAX - 1; i++)
         {
             char name[128];
             source_name(&S.list[i], name, sizeof(name));
@@ -5545,11 +5595,11 @@ static void menu_select(const int *sel)
             break;
         case WM_CHAP:
             if (sel[1] >= 0 && S.v)
-                chapter_seek(sel[1]);
+                chapter_seek(chap_first + sel[1]);
             break;
         case WM_LIST:
-            if (sel[1] >= 0 && sel[1] < S.list_n && sel[1] < MENU_MAX - 1)
-                list_play(sel[1]);
+            if (sel[1] >= 0 && list_first + sel[1] < S.list_n && sel[1] < MENU_MAX - 1)
+                list_play(list_first + sel[1]);
             else if (sel[1] >= 0 && S.list_n > 1) {     /* Clear the rest: keep the one playing */
                 source_t keep = S.list[S.list_i];
                 memset(&S.list[S.list_i], 0, sizeof(keep));
@@ -5631,6 +5681,19 @@ static void toggle_pause(void)
     update_controls(1);
 }
 
+/* To p seconds, from a key or the position bar: paused, the picture there
+   is shown at once (and the next key press goes on from it) */
+static void seek_to(double p)
+{
+    S.ended = 0;
+    reelcore_seek(S.v, p);
+    if (p <= 0)
+        stats_restart();
+    if (reelcore_paused(S.v))
+        paused_show();
+    update_controls(1);
+}
+
 static void seek_by(double d)
 {
     double p, dur;
@@ -5640,12 +5703,8 @@ static void seek_by(double d)
     dur = reelcore_duration(S.v);
     if (p < 0) p = 0;
     if (dur > 0 && p > dur - 1) p = dur - 1;
-    S.ended = 0;
     lg("seek %+.0f s to %.2f", d, p);
-    reelcore_seek(S.v, p);
-    if (p == 0)
-        stats_restart();
-    update_controls(1);
+    seek_to(p);
 }
 
 static void click_track(int mouse_x)
@@ -5663,12 +5722,9 @@ static void click_track(int mouse_x)
         return;
     if (wx < x0) wx = x0;
     if (wx > x1) wx = x1;
-    S.ended = 0;
-    lg("seek (position bar) to %.2f", d * (wx - x0) / (x1 - x0));
-    reelcore_seek(S.v, d * (wx - x0) / (x1 - x0));
-    if (wx == x0)
-        stats_restart();
-    update_controls(1);
+    d = d * (wx - x0) / (x1 - x0);
+    lg("seek (position bar) to %.2f", d);
+    seek_to(d);
 }
 
 /* # : the next sound track, round to the first (files with more than one) */
@@ -5805,7 +5861,9 @@ static void tick(void)
         update_controls(1);
         return;
     }
-    if (S.ab == 2 && reelcore_position(S.v) >= S.ab_b) {
+    /* (only at a picture: between a seek and its first the position is still
+       the old one, past B, and each look started the seek again) */
+    if (S.ab == 2 && r2 == REELCORE_NEW_FRAME && reelcore_position(S.v) >= S.ab_b) {
         reelcore_seek(S.v, S.ab_a);             /* A-B repeat: back to A */
         update_controls(1);
     }

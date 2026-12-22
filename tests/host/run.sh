@@ -409,6 +409,29 @@ arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=av_rea
   "$O/sound_gap_test.o" "$O/reelcore_ssb.o" "$O/fake_sdl_only.o" $LIBS 2>/dev/null
 echo "== sound_gap_test (SharedSoundBuffer: the sound from its own input late for 3 s)"
 "$TOP/tests/qemu/aligntrap.sh" "$O/sound_gap_test" "$O/gap_video.mp4" "$O/gap_sound.mka" 8 2>&1 | grep -v "reelcore: " || bad=1
+# some of the sound missing from the file: silence for it, the picture and the sound together after it
+$CC -I$S/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE -c "$HERE/sound_lost_test.c" -o "$O/sound_lost_test.o"
+arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -Wl,--wrap=SDL_QueueAudio -o "$O/sound_lost_test" "$O/reelcore.o" \
+  "$O/fake_sdl_gl.o" "$O/fake_riscos.o" "$O/sound_lost_test.o" $LIBS 2>/dev/null
+ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=12 \
+  -f lavfi -i "aevalsrc='if(gte(t,6),0.5,0.002)*sin(2*PI*440*t)':s=48000:d=12" -c:v libx264 -preset ultrafast -g 25 -c:a aac -ac 2 \
+  "$O/sl_src.mkv"
+ffmpeg -v error -y -i "$O/sl_src.mkv" -c copy -bsf:a "noise=drop='between(pts*tb,2,4)'" -f mpegts "$O/sl_lost.ts"
+ffmpeg -v error -y -i "$O/sl_src.mkv" -c copy -bsf:a "noise=drop='lt(pts*tb,3)'" "$O/sl_late.mkv"
+ffmpeg -v error -y -t 6 -i "$O/sl_src.mkv" -c copy -f mpegts "$O/sl_1.ts"
+ffmpeg -v error -y -ss 6 -i "$O/sl_src.mkv" -c copy -output_ts_offset 1006 -f mpegts "$O/sl_2.ts"
+cat "$O/sl_1.ts" "$O/sl_2.ts" > "$O/sl_jump.ts"
+echo "== sound_lost_test (sound missing from the file: silence, not the picture late from there on)"
+"$TOP/tests/qemu/aligntrap.sh" "$O/sound_lost_test" "$O/sl_lost.ts" "$O/sl_late.mkv" "$O/sl_jump.ts" 2>&1 | grep -v "reelcore: " || bad=1
+
+# h264_reelhw itself (patches 0033, 0037), with a stand-in for hwvideo
+RHI="-I$TOP/third_party/reelhwaccel/include"
+$CC -DHAVE_AV_CONFIG_H -I$F $RHI -c "$F/libavcodec/reelhwdec.c" -o "$O/reelhwdec.o"
+$CC -I$F $RHI -c "$HERE/reelhw_test.c" -o "$O/reelhw_test.o"
+arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -o "$O/reelhw_test" "$O/reelhw_test.o" "$O/reelhwdec.o" "$O/fake_riscos.o" $LIBS 2>/dev/null
+echo "== reelhw_test (h264_reelhw: waiting for the hardware, and not)"
+"$TOP/tests/qemu/aligntrap.sh" "$O/reelhw_test" "$SAMPLES/long_h264_aac_322_184.mp4" || bad=1
+
 # reelcore_open_io: a stream read through the caller's callbacks (a web
 # browser's Media Source Extensions), cut as MSE carries it by FFmpeg's DASH muxer
 ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=20 -f lavfi -i sine=d=20:sample_rate=48000 \
