@@ -66,8 +66,29 @@ cp "$TOP/third_party/reelhwaccel/Licence" "$D/Licences/ReelHWAccel,fff"
 # (the upstream tarballs are named, with checksums, in SOURCES).
 ( cd "$TOP" && tar cf - build patches tools app common third_party reelcore ffegl frontend player tests/qemu/*.sh tests/qemu/*.md tests/qemu/*.patch \
     README.md CHANGELOG.md docs Makefile 2>/dev/null ) | tar xf - -C "$D/source"
+# !VPUFirmware: fetches NXP's i.MX6 VPU firmware for the ARMX6 (which
+# can't be shipped) once its licence is accepted. In the FFmpeg package and
+# in Reel's: either is enough for *ffmpeg5, Reel and ReelEGL
+W=$TMP/!VPUFirmware
+cp -r "$TOP/app/!VPUFirmware" "$W"
+python3 "$TOP/tools/mksprites.py" --vpufirmware "$W/!Sprites,ff9"
+${CROSS}strip -o "$TMP/vpufw.elf" "$STAGE/bin/vpufw"
+"$ELF2AIF" -e "$TMP/vpufw.elf" "$W/vpufw,ff8" >/dev/null
+mkdir -p "$W/docs/source/c" "$W/docs/source/h" "$W/docs/Licences"
+cp "$TOP/vpufw/vpufw.c" "$W/docs/source/c/vpufw,fff"
+cp "$TOP/vpufw/vpufw_wimp.c" "$W/docs/source/c/vpufw_wimp,fff"
+cp "$TOP/vpufw/vpufw.h" "$W/docs/source/h/vpufw,fff"
+cp -r "$D/Licences/." "$W/docs/Licences/"
+cp "$TOP/third_party/bzip2/LICENSE" "$W/docs/Licences/bzip2,fff"
+cat > "$W/docs/source/ReadMe,fff" <<EOF
+VPUFirmware's own source is here (c.vpufw: the steps and the command line;
+c.vpufw_wimp: its desktop window; h.vpufw). It is part of riscos-ffmpeg
+($V): built by build/build-apps.sh with FFmpeg's libavformat (https, the
+riscos-ffmpeg patches in the FFmpeg package's docs.source) and bzip2 1.0.8's
+library (third_party/bzip2 in the riscos-ffmpeg git repository).
+EOF
 rm -f "$DIST/FFmpeg-$V.zip"
-( cd "$TMP" && python3 "$TOP/tools/mkrozip.py" "$DIST/FFmpeg-$V.zip" '!FFmpeg5' )
+( cd "$TMP" && python3 "$TOP/tools/mkrozip.py" "$DIST/FFmpeg-$V.zip" '!FFmpeg5' '!VPUFirmware' )
 
 # --- the ffegl examples ---------------------------------------------------
 E=$TMP/EGLExamples
@@ -173,26 +194,7 @@ repository. Both are built by build/build-apps.sh.
 EOF
 done
 cp "$DEVKIT/LICENCES.txt" "$RT/!ReelEGL/docs/Licences/riscos-mesa,fff"
-# !VPUFirmware: fetches NXP's i.MX6 VPU firmware for the ARMX6 (which
-# can't be shipped) once its licence is accepted
-W=$RT/!VPUFirmware
-cp -r "$TOP/app/!VPUFirmware" "$W"
-python3 "$TOP/tools/mksprites.py" --vpufirmware "$W/!Sprites,ff9"
-${CROSS}strip -o "$TMP/vpufw.elf" "$STAGE/bin/vpufw"
-"$ELF2AIF" -e "$TMP/vpufw.elf" "$W/vpufw,ff8" >/dev/null
-mkdir -p "$W/docs/source/c" "$W/docs/source/h" "$W/docs/Licences"
-cp "$TOP/vpufw/vpufw.c" "$W/docs/source/c/vpufw,fff"
-cp "$TOP/vpufw/vpufw_wimp.c" "$W/docs/source/c/vpufw_wimp,fff"
-cp "$TOP/vpufw/vpufw.h" "$W/docs/source/h/vpufw,fff"
-cp -r "$D/Licences/." "$W/docs/Licences/"
-cp "$TOP/third_party/bzip2/LICENSE" "$W/docs/Licences/bzip2,fff"
-cat > "$W/docs/source/ReadMe,fff" <<EOF
-VPUFirmware's own source is here (c.vpufw: the steps and the command line;
-c.vpufw_wimp: its desktop window; h.vpufw). It is part of riscos-ffmpeg
-($V): built by build/build-apps.sh with FFmpeg's libavformat (https, the
-riscos-ffmpeg patches in the FFmpeg package's docs.source) and bzip2 1.0.8's
-library (third_party/bzip2 in the riscos-ffmpeg git repository).
-EOF
+cp -r "$W" "$RT/"                                  # (as in the FFmpeg package)
 rm -f "$DIST/Reel-$RV.zip"
 ( cd "$RT" && python3 "$TOP/tools/mkrozip.py" "$DIST/Reel-$RV.zip" '!Reel' '!ReelEGL' '!VPUFirmware' )
 

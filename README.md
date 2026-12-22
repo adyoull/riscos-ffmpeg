@@ -100,7 +100,8 @@ hand-written NEON code, made safe for RISC OS's alignment checking.
 
 From [Releases](../../releases):
 
-- `FFmpeg-5.1.10-riscosN.zip`: `!FFmpeg5` with the programs. Its commands
+- `FFmpeg-5.1.10-riscosN.zip`: `!FFmpeg5` with the programs, and
+  `!VPUFirmware` (the ARMX6's VPU: fetches NXP's firmware for it). Its commands
   are `*ffmpeg5`, `*ffprobe` and `*ffplay`: RISC OS Open's allocations. Up
   to riscos24 the application was `!FFmpeg` and the command `*ffmpeg`,
   names allocated to someone else. `*ffmpeg` is still set too, for
@@ -108,7 +109,7 @@ From [Releases](../../releases):
 - `FFmpeg-EGL-examples-5.1.10-riscosN.zip`: `videowin` and `videocube`.
 - `riscos-ffmpeg-devkit-5.1.10-riscosN.tgz`: headers and static libraries
   (FFmpeg, reelcore, ffegl, codecs) for GCCSDK.
-- `Reel-X.Y.Z.zip`: `!Reel` and `!ReelEGL`.
+- `Reel-X.Y.Z.zip`: `!Reel`, `!ReelEGL` and `!VPUFirmware`.
 
 They need SharedUnixLibrary 1.16 or later and ARMEABISupport (PackMan).
 They are linked with UnixLib 5.0.3.15 (github.com/adyoull/riscos-unixlib, an unofficial fork of GCCSDK's UnixLib: files over 2GB, up to 4GB-1, and threads that run in programs that poll often) and carry its PThreadTicker module (0.04)

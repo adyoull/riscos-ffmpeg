@@ -42,6 +42,8 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 - **!FFmpeg5's Convert window:** a good file isn't deleted because one of
   ffmpeg's messages had "ENOSPC" or "ENOMEM" in it with no hardware
   acceleration on.
+- **!VPUFirmware is in the FFmpeg download too,** not only Reel's: `*ffmpeg5`
+  needs it on an ARMX6 as much as Reel does.
 - **!VPUFirmware:** Decline during the download stops it and removes the
   part, as a download that failed does.
 - **Reel on the ARMX6: the VPU's pictures shown by the GPU** (riscos-reelhwaccel

@@ -227,7 +227,7 @@ the machine has: the Pi's VideoCore, or on an R-Comp ARMX6 the i.MX6's
 video processor (VPU), for example
   ffmpeg5 -c:v h264_reelhw -i film/mp4 -c:v libx264 out/mkv
 The ARMX6's VPU needs NXP's firmware, which can't be included: run
-!VPUFirmware (in the Reel download) once, which fetches it from NXP
+!VPUFirmware (in this download) once, which fetches it from NXP
 after you've accepted NXP's licence. -nv12 1 before -i asks for NV12
 pictures where the decoder gives them (the VideoCore); elsewhere they
 stay yuv420p.
