@@ -86,8 +86,6 @@ static void cur_changed(ReelCore *v);
 #define SSB_BLOCK     2048   /* sample frames per StreamManager block */
 #define READ_BUDGET   64     /* packets read per reelcore_update at most */
 #define DECODE_BUDGET 8      /* video packets decoded per reelcore_update at most */
-#define VPU_LOOK_US   1000   /* microseconds the ARMX6's VPU is looked at in one go, its input full (try_again), */
-#define VPU_LOOKS     200    /* ... or this many looks */
 #define VPU_CATCH_UP  0.05   /* seconds the ARMX6's VPU is fed back to back, behind (fill) */
 #define VPK_MAX_BYTES (48 << 20)  /* video packets read ahead (for the sound) at most */
 #define LATE_SKIP     0.3    /* this far behind: skip decoding non-reference frames, */
@@ -4117,28 +4115,12 @@ static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
     }
 }
 
-/* Another try, its input being full? 16 for the VideoCore. The ARMX6's
-   VPU isn't waited for (open_hw_h264), but looked at for VPU_LOOK_US: with
-   one look each null event, 11000 of them a second, Reel showed 22.7
-   pictures a second of a 1080p30 file full screen, not 24.5 (each Wimp_Poll
-   costs the VPU memory time, and its next run starts a little later) */
-static int try_again(const ReelCore *v, int video, int tries, int64_t t0)
-{
-    if (!video || !v->vc_vpu)
-        return tries < 16;
-    if (tries && av_gettime_relative() - t0 >= VPU_LOOK_US)
-        return 0;
-    sched_yield();                         /* (the program's other threads on this core have a turn) */
-    return tries < VPU_LOOKS;
-}
-
 /* 1 if the decoder took pkt, 0 if it's to be sent again later (its input
    full and the pictures waiting are QROOM, or its input still full after
-   try_again's tries) */
+   16 tries; the ARMX6's VPU, which doesn't wait, after one) */
 static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int video)
 {
     int ret, r = 0;
-    int64_t t0 = video && v->vc_vpu ? av_gettime_relative() : 0;
     if (video && v->vmore && (r = receive_all(v, dec, video)) == 2)
         return 0;                          /* still full: nothing sent */
     {
@@ -4150,7 +4132,7 @@ static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int vi
     /* A decoder whose input is full (the VideoCore's) refuses the packet
        for now: take its frames, then the packet again (the ARM's decoders
        always take it) */
-    for (int tries = 0; !r && ret == AVERROR(EAGAIN) && try_again(v, video, tries, t0); tries++) {
+    for (int tries = 0; !r && ret == AVERROR(EAGAIN) && tries < (v->vc_vpu ? 1 : 16); tries++) {
         if ((r = receive_all(v, dec, video)) != 0)
             break;
         {
@@ -4162,7 +4144,7 @@ static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int vi
     }
     if (ret == AVERROR(EAGAIN) && (r == 2 || (r == 0 && video)))
         return 0;                          /* kept for later: the queue full, or the decoder's input
-                                              still full after the tries (it was taken as sent, and lost) */
+                                              still full after 16 tries (it was taken as sent, and lost) */
     if (!r && (ret >= 0 || ret == AVERROR_EOF || ret == AVERROR(EAGAIN)))
         r = receive_all(v, dec, video);
     else if (!r && ret < 0)
