@@ -9,18 +9,18 @@ VideoCore's memory, and every later hardware conversion fails until a
 restart. riscos-reelhwaccel (devkit 0.2.16) closes them at exit with
 atexit, but UnixLib runs no atexit's when a signal ends a program. So on
 SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT, vcdec_close_all,
-vcenc_close_all and hevcdec_close_all (those built in), then the signal
-as before. Escape (SIGINT) already ends ffmpeg normally.
+vcenc_close_all, hevcdec_close_all and hwvideo_close_all (the i.MX6's VPU,
+left running otherwise) (those built in), then the signal as before. Escape (SIGINT) already ends ffmpeg normally.
 
 ---
-  fftools/ffmpeg.c | 39 +++++++++++++++++++++++++++++++++++++++
-  1 file changed, 39 insertions(+)
+  fftools/ffmpeg.c | 45 +++++++++++++++++++++++++++++++++++++++++++++
+  1 file changed, 45 insertions(+)
 
 diff --git a/fftools/ffmpeg.c b/fftools/ffmpeg.c
 index 960c3d2..79e6e97 100644
 --- a/fftools/ffmpeg.c
 +++ b/fftools/ffmpeg.c
-@@ -346,6 +346,38 @@ static volatile int ffmpeg_exited = 0;
+@@ -346,6 +346,44 @@ static volatile int ffmpeg_exited = 0;
  int main_return_code = 0;
  static int64_t copy_ts_first_pts = AV_NOPTS_VALUE;
  
@@ -35,9 +35,12 @@ index 960c3d2..79e6e97 100644
 +#if CONFIG_HEVC_HWDEC_DECODER
 +#include <hwhevcdec.h>
 +#endif
++#if CONFIG_H264_REELHW_DECODER
++#include <hwvideo.h>
++#endif
 +/* RISC OS doesn't free the hardware decoders and encoders a program leaves
-+   open (the Pi's VideoCore, the Pi 4's HEVC block): one left by a crash
-+   holds the VideoCore's memory, and every later hardware conversion fails,
++   open (the Pi's VideoCore, the Pi 4's HEVC block, the i.MX6's VPU): one left
++   by a crash holds the VideoCore's memory, and every later hardware conversion fails,
 +   until a restart. So a crash closes them, then goes on as before. (A
 +   normal end, Escape included, closes them: riscos-reelhwaccel's atexit.) */
 +static void riscos_crash(int sig)
@@ -51,6 +54,9 @@ index 960c3d2..79e6e97 100644
 +#if CONFIG_HEVC_HWDEC_DECODER
 +    hevcdec_close_all();
 +#endif
++#if CONFIG_H264_REELHW_DECODER
++    hwvideo_close_all();
++#endif
 +    signal(sig, SIG_DFL);
 +    raise(sig);
 +}
@@ -59,7 +65,7 @@ index 960c3d2..79e6e97 100644
  static void
  sigterm_handler(int sig)
  {
-@@ -447,6 +479,13 @@ void term_init(void)
+@@ -447,6 +485,13 @@ void term_init(void)
  #ifdef SIGPIPE
      signal(SIGPIPE, SIG_IGN); /* Broken pipe (POSIX). */
  #endif

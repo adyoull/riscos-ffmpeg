@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <andrewyoull86@gmail.com>
+Date: Tue, 22 Dec 2026 13:00:00 +0000
+Subject: [PATCH] h264_reelhw: wait 0, for a player that shares its core with a desktop
+
+With its input full (or draining) the decoder waited for the hardware: at
+1080p on the i.MX6 a player spent 960 ms of every second in it, and the
+desktop had the rest. The new option wait, on unless it's set, set to 0
+returns AVERROR(EAGAIN) there, with the packet kept for the next call. The
+caller sees "nothing yet" from avcodec_receive_frame after the end of the
+stream was sent too, until AVERROR_EOF. Pictures before drop_before are
+then given back here rather than by hwvideo, which waits up to 0.2 s a
+call after each of them. No picture for 5 s is an error as before, not
+counting time the caller was away.
+
+---
+diff --git a/libavcodec/reelhwdec.c b/libavcodec/reelhwdec.c
+--- a/libavcodec/reelhwdec.c
++++ b/libavcodec/reelhwdec.c
+@@ -12,11 +12,17 @@
+  * into an ordinary frame. Free frames in the thread that decodes.
+  *
+  * It waits for the hardware only when its input is full or at the end of
+- * the stream. drop_before (in the packets' time base) has late pictures
+- * decoded but not output. It refuses (AVERROR(ENOSYS), so the caller can
+- * use the h264 decoder instead) streams no decoder here can do: profiles
+- * other than Baseline, Main and High, 10-bit or 4:2:2, too big, or no
+- * hardware. ReelHWAccel$Backend (or the backend option) names one.
++ * the stream; with wait 0, not even then: AVERROR(EAGAIN) means "nothing
++ * yet", also once the end of the stream was sent (until AVERROR_EOF), and
++ * the program looks again later. That's for a player sharing its core with
++ * a desktop: at 1080p a picture takes the i.MX6's VPU 30 ms or so, all of
++ * it spent here otherwise.
++ *
++ * drop_before (in the packets' time base) has late pictures decoded but
++ * not output. It refuses (AVERROR(ENOSYS), so the caller can use the h264
++ * decoder instead) streams no decoder here can do: profiles other than
++ * Baseline, Main and High, 10-bit or 4:2:2, too big, or no hardware.
++ * ReelHWAccel$Backend (or the backend option) names one.
+  *
+  * (hwvideo 0.11) nv12: NV12 frames (data[0] Y, data[1] the interleaved UV)
+  * where the decoder can give them (the VideoCore), for GPUs that read NV12
+@@ -75,6 +81,8 @@
+     enum AVPixelFormat pix_fmt;             /* YUV420P, or NV12 (nv12, where the backend gives it) */
+     int out_buffers;                        /* option */
+     int64_t drop_before;                    /* option */
++    int wait;                               /* option */
++    int64_t idle_since, idle_seen;          /* nothing has moved since; and when that was last looked at */
+ } ReelHWContext;
+ 
+ static void reelhw_log(void *h, const char *text)
+@@ -334,10 +342,37 @@
+     return 0;
+ }
+ 
++/* Nothing moved (no picture, no room for the packet): how long that's been
++   so, over WAIT_US an error. Time the program didn't call for (paused, the
++   desktop's) isn't counted: a gap of a second between looks starts again. */
++static int nothing_moved(AVCodecContext *avctx, ReelHWContext *s)
++{
++    int64_t now = av_gettime_relative();
++    if (!s->idle_since || now - s->idle_seen > 1000000)
++        s->idle_since = now;
++    s->idle_seen = now;
++    if (now - s->idle_since > WAIT_US) {
++        av_log(avctx, AV_LOG_ERROR, "No picture from %s in %d s\n", s->caps.name, WAIT_US / 1000000);
++        return s->failed = AVERROR_EXTERNAL;
++    }
++    return 0;
++}
++
++/* a picture before drop_before, with wait 0: given back here, not by
++   hwvideo_drop_before, which (coda, hwvideo 0.4.2) waits for up to 0.2 s a
++   call after each one, to catch up */
++static int too_early(const ReelHWContext *s, const hwvideo_frame *f)
++{
++    hwvideo_frame_info in;
++    if (s->wait || s->drop_before == AV_NOPTS_VALUE)
++        return 0;
++    hwvideo_frame_info_get(f, &in);
++    return in.pts != HWVIDEO_NOPTS && in.pts < s->drop_before;
++}
++
+ static int reelhw_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     ReelHWContext *s = avctx->priv_data;
+-    int64_t t0 = 0;
+     int r;
+ 
+     if (s->failed) {
+@@ -346,7 +381,7 @@
+         av_packet_unref(s->pkt);
+         return r == AVERROR_EOF ? AVERROR_EOF : r == AVERROR(EAGAIN) ? s->failed : r < 0 ? r : s->failed;
+     }
+-    if (s->drop_before != s->drop_set) {    /* (the option may be changed between calls) */
++    if (s->wait && s->drop_before != s->drop_set) {    /* (the option may be changed between calls) */
+         s->drop_set = s->drop_before;
+         hwvideo_drop_before(s->d, s->drop_before == AV_NOPTS_VALUE ? HWVIDEO_NOPTS : s->drop_before);
+     }
+@@ -365,8 +400,14 @@
+         hwvideo_frame *f;
+         int progress = 0;
+         r = hwvideo_receive(s->d, &f);
+-        if (r == HWVIDEO_OK)
++        if (r == HWVIDEO_OK) {
++            s->idle_since = 0;
++            if (too_early(s, f)) {
++                hwvideo_frame_release(f);
++                continue;
++            }
+             return output_frame(avctx, s, frame, f);
++        }
+         if (r == HWVIDEO_EOF)
+             return AVERROR_EOF;
+         if (r < 0)
+@@ -394,16 +435,14 @@
+             }
+         }
+         if (progress) {
+-            t0 = 0;
+-        } else if (!t0) {
+-            t0 = av_gettime_relative();
+-        } else {
+-            sched_yield();                  /* (nothing moved: the program's other threads on this core have a turn) */
+-            if (av_gettime_relative() - t0 > WAIT_US) {
+-                av_log(avctx, AV_LOG_ERROR, "No picture from %s in %d s\n", s->caps.name, WAIT_US / 1000000);
+-                return s->failed = AVERROR_EXTERNAL;
+-            }
++            s->idle_since = 0;
++            continue;
+         }
++        if ((r = nothing_moved(avctx, s)) < 0)
++            return r;
++        if (!s->wait)
++            return AVERROR(EAGAIN);         /* (the packet kept, for the next call) */
++        sched_yield();                      /* (the program's other threads on this core have a turn) */
+     }
+ }
+ 
+@@ -414,6 +453,7 @@
+     av_packet_unref(s->pkt);
+     s->joined = 0;
+     s->draining = s->eos_sent = 0;
++    s->idle_since = 0;
+     s->drop_set = AV_NOPTS_VALUE;           /* (a flush forgets it: given again at the next call) */
+     if (!s->failed && (r = hwvideo_flush(s->d)) != HWVIDEO_OK)
+         map_result(avctx, s, r, "Flushing");
+@@ -430,6 +470,8 @@
+       AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 16, VD },
+     { "drop_before", "pictures before this pts (the packets' time base) decoded but not output", OFFSET(drop_before),
+       AV_OPT_TYPE_INT64, { .i64 = AV_NOPTS_VALUE }, INT64_MIN, INT64_MAX, VD },
++    { "wait", "wait for the decoder when its input is full, and at the end of the stream; 0: EAGAIN then, and the program looks again",
++      OFFSET(wait), AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, VD },
+     { "nv12", "NV12 frames where the decoder gives them (the VideoCore), for GPUs that read NV12; YUV420P elsewhere",
+       OFFSET(nv12), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, VD },
+     { NULL }
