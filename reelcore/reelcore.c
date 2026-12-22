@@ -4529,7 +4529,7 @@ static void fill(ReelCore *v)
     }
     audio_drain(v);
     /* after a seek, decode on to the seek point in one go (as before) */
-    int budget = v->need_first ? READ_BUDGET : DECODE_BUDGET;
+    int budget = v->need_first ? READ_BUDGET : DECODE_BUDGET, reads = 0;
     /* The ARMX6's VPU with no picture in hand: catching up goes as fast as
        packets are sent (FFmpeg's decoder holds one at a time, and the VPU
        runs only what it has), so it's fed back to back for up to
@@ -4559,6 +4559,8 @@ static void fill(ReelCore *v)
                 else if (kind == 2)
                     sub_packet(v, v->pkt);
                 av_packet_unref(v->pkt);
+                if (++reads < 4 * READ_BUDGET)
+                    n--;                   /* (the budget is for decoding: the sound's packets are read past) */
                 continue;
             }
         }

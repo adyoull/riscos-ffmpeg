@@ -550,6 +550,7 @@ static int next_event(int *b)
                 click(b, sx(WIN, icon_box[3][0] + 60), st(WIN)[2] + 30, 4, WIN, 3);
                 return 6;
             }
+            if (phase_step++ < 140) { fake_time += 0.02; return 0; }   /* (playing again) */
             break;
         }
         case P_INFO:                                                  /* I: the media info window */
