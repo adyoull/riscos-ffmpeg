@@ -2,7 +2,7 @@
  * reelcore with some of the sound missing from the file (a recording that
  * lost packets, sound that starts late): the picture and the sound stay
  * together. The sound is the clock and is counted by its samples, so
- * before (Reel 0.1.33) the pictures were late by the length of the gap,
+ * before (Reel 0.1.32) the pictures were late by the length of the gap,
  * from the gap until a seek.
  *
  *   sound_lost_test LOST LATE JUMP

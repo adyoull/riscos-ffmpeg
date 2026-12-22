@@ -3,7 +3,7 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
-## Not yet released
+## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-22): the ARMX6's VPU, IPU and GPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.15 (crossdev 1.17), devkit 0.2.57, riscos-mesa 20.3.5-33
 
 - Built with riscos-mesa's 20.3.5-33 devkit (its SDL2, and the EGL additions
   ReelEGL uses below; there was no lasting 20.3.5-32 release).
@@ -12,8 +12,9 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   960 ms of every second inside one call, waiting for the VPU, and the
   desktop had what was left. With `wait` 0 the decoder says "nothing yet"
   and Reel looks again at the next null event, asleep once it has enough
-  pictures in hand. A step while paused still waits. ffmpeg itself waits as before. (Also in the patch: a packet left
-  in the bitstream filter when the end of the stream is sent isn't lost.)
+  pictures in hand. A step while paused still waits. ffmpeg itself
+  waits as before. (Also in the patch: a packet left in the bitstream filter
+  when the end of the stream is sent isn't lost.)
 - **Fixed in Reel and reelcore (from a review of all the code):**
   - Sound missing from the file (a recording that lost some, sound that
     starts late, a seek into such a part): silence is played for it. The
@@ -114,9 +115,6 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     for the extension, no limit on held pictures. vc_test: the VPU's
     picture described in place, held, refused with the panel or an
     undescribed buffer, and not without the flag (mutation-checked).
-
-## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-22): the ARMX6's VPU and IPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.14 (crossdev 1.16), devkit 0.2.57
-
 - **riscos-reelhwaccel devkit 0.2.57** (hwvideo 0.17, vcdec 0.4.20, hevcdec
   0.1.23): on an ARMX6, an H.264 stream whose picture size goes up part way
   (as a site changing quality) no longer has the VPU write past its picture
@@ -125,9 +123,11 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   (ReelHWAccel's test: 14-22% more pictures at 1080p), 4K HEVC is halved
   10-13% quicker on a Pi 4, and h264_reelhw has an `nv12` option (off by
   default): NV12 frames where the decoder gives them (the Pi's VideoCore).
-- **riscos-crossdev 1.16 (UnixLib 5.0.3.14):** the release is built with
-  it (the mwc test builds used 1.15-mwc1). `tools/check-unixlib.sh`
-  checks its library (sha256 7e38ce19…). PThreadTicker is still 0.04.
+- **riscos-crossdev 1.17 (UnixLib 5.0.3.15):** the release is built with
+  it. A program's threads on one core take turns properly, MWC's thread
+  priorities, and `lrint`, `rint` and `asprintf` put right.
+  `tools/check-unixlib.sh` checks its library (sha256 89a3cf67…).
+  PThreadTicker is still 0.04.
   Multicore's MWC module is optional: with it loaded, decoding threads
   run on the other cores (Pi 4 and i.MX6); without it, nothing changes.
 - **!VPUFirmware 1.01 is a desktop program.** It opens a window of its
