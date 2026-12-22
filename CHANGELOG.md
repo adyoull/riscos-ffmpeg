@@ -19,6 +19,9 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
     starts late, a seek into such a part): silence is played for it. The
     picture was late, by as long as the gap, from there until a seek. Two
     recordings joined, with times that jump: the clock jumps too.
+  - After a seek, and at the start, the sound waits for the first picture
+    (10 s at most). It played on while a place far from a key frame was
+    decoded, and the pictures after it were late, or never seen (A-B repeat).
   - A-B repeat with A more than 64 packets after a key frame froze.
   - The arrow keys and the position bar while paused show the picture
     there at once, and presses add up.

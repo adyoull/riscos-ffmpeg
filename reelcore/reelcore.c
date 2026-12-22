@@ -81,6 +81,7 @@ static void cur_changed(ReelCore *v);
 #define HB_PRE_AHEAD  QROOM  /* ... and with the converters on (MWC), pictures kept ahead over 1080p, of which no
                                 more than HB_4K_AHEAD the block's frames: the rest converted, 3-12 MB each (pics_wanted) */
 #define AUDIO_AHEAD   0.25   /* seconds of sound kept queued (SDL) */
+#define SOUND_HOLD_MAX 10.0  /* seconds the sound waits for the first picture at most (sound_held) */
 #define SSB_AHEAD     0.5    /* and with SharedSoundBuffer: rides out a busy desktop */
 /* (reelcore_set_audio_lead: from REELCORE_LEAD_MIN to REELCORE_LEAD_MAX instead) */
 #define SSB_BLOCK     2048   /* sample frames per StreamManager block */
@@ -239,6 +240,7 @@ struct ReelCore {
     int rate, bytes_per_sec;
     double audio_end;                  /* pts at the end of the queued sound; <0 = unknown */
     double audio_in;                   /* pts at the end of the sound decoded; <0 = unknown (gap_before) */
+    int64_t hold_t0;                   /* when the sound began to wait for the first picture (sound_held); 0 not yet */
     double gap_left;                   /* seconds of silence still to queue for a gap in the sound (gap_feed) */
     int audio_clock;                   /* the sound is the clock */
     int stalled;                       /* the sound device stopped playing: no sound now */
@@ -4019,13 +4021,29 @@ static void apk_clear(ReelCore *v)
 
 static int decode(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int video);
 
+/* The sound waits for the first picture, at the start and after a seek. It's
+   the clock: a place far from a key frame took the ARMX6's VPU 5 s to get to,
+   the sound played on meanwhile, and the pictures from there were all late
+   (an A-B repeat was past B by then, went back, and showed nothing). Not for
+   ever: a video whose pictures don't come still has its sound. */
+static int sound_held(ReelCore *v)
+{
+    int64_t now;
+    if (!v->need_first || v->eof_video || !v->dev || v->stalled)
+        return 0;
+    now = av_gettime_relative();
+    if (!v->hold_t0)
+        v->hold_t0 = now;
+    return now - v->hold_t0 < (int64_t)(SOUND_HOLD_MAX * 1e6);
+}
+
 /* Sound packets decoded while the sound queued is short of v->ahead (all
    of them with no device, or a stalled one); at the end, the decoder's
    flush once they're done */
 static void audio_drain(ReelCore *v)
 {
     AVPacket *p;
-    if (!v->adec)
+    if (!v->adec || sound_held(v))
         return;
     while (v->apk_n && (!v->dev || v->stalled || queued_audio_est(v) < v->ahead)) {
         if (v->gap_left > 0) {
@@ -5093,6 +5111,7 @@ static void seek_restart(ReelCore *v, int64_t ts, double seconds)
     deint_close(v);                       /* the pictures it held are from before */
     v->audio_end = v->audio_in = -1;
     v->gap_left = 0;
+    v->hold_t0 = 0;
     v->audio_clock = v->dev != 0 && !v->stalled;
     v->stall_since = 0;
     v->sm_valid = 0;

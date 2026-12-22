@@ -549,8 +549,10 @@ int __wrap_avcodec_receive_frame(AVCodecContext *c, AVFrame *f)
             }
             stash[stash_n++] = t;
         }
-        if (!stash_n)
+        if (!stash_n) {
+            vpu_in = 0;                      /* (all run, some skipped: room again) */
             return r;
+        }
         if (vpu_wait_opt && fake_time < vpu_ready)
             fake_time = vpu_ready;
         if (fake_time < vpu_ready)
@@ -835,6 +837,38 @@ long __wrap_sysconf(int name)
 }
 
 #ifdef REELCORE_HWVIDEO
+/* A seek with sound, 3 s of decoding from the key frame: the sound waits for
+   the picture, so none after it is late (it had played on, and they were) */
+static void far_seek_check(const char *clip)
+{
+    ReelCore *v = reelcore_open(clip, 0);
+    ReelCoreStats st0, st;
+    double first = -1, at = -1, t0;
+    int shown = 0;
+    CHECK(v != NULL, "open %s", clip);
+    if (!v)
+        return;
+    for (int i = 0; i < 200; i++, fake_time += 0.002)
+        reelcore_update(v);
+    reelcore_stats(v, &st0);
+    reelcore_seek(v, 4);
+    t0 = fake_time;
+    for (; fake_time - t0 < 6 && (at < 0 || fake_time - at < 1); fake_time += 0.002)
+        if (reelcore_update(v) == REELCORE_NEW_FRAME) {
+            if (!shown++) {
+                first = reelcore_position(v);
+                at = fake_time;
+            }
+        }
+    reelcore_stats(v, &st);
+    printf("  ... a seek 100 pictures past the key frame, with sound: the first at %.2f after %.1f s, %d in the next second, %u late, "
+           "sound %d\n", first, at - t0, shown, st.late - st0.late, st.clock_source);
+    CHECK(first >= 3.95 && first < 4.05 && shown >= 23 && st.late == st0.late && st.clock_source == 1,
+          "a far seek with sound: first %.2f, %d in the next second, %u late, clock %d", first, shown, st.late - st0.late,
+          st.clock_source);
+    reelcore_close(v);
+}
+
 /* Steps while paused, more than are in hand: a picture each */
 static void step_check(const char *clip)
 {
@@ -1124,6 +1158,7 @@ int main(int argc, char **argv)
     CHECK(looks < (int)a.decoded * 6, "wait 0: %d looks for %u pictures: no sleep with enough in hand", looks, a.decoded);
     sleeps = 0;
     step_check(argv[1]);
+    far_seek_check(argv[1]);
     vpu_run = 0;
     CHECK(vpu_wait_opt == 0, "wait left at %d after the steps", vpu_wait_opt);
     fake_backend = "vcdec";
