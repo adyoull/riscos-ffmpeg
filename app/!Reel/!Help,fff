@@ -493,7 +493,7 @@ H.264 and the rest that the ARM decodes (the VideoCore, the HEVC block
 and the i.MX6's VPU don't need it). Media info's Decoder line and the stats say how
 many threads (e.g. "vp9, 4 threads (MWC: on the worker cores)").
 Without MWC nothing changes. To compare, *Set Reel$NoMWC 1 (ReelEGL$NoMWC
-for !ReelEGL) before starting Reel. (Reel is built with UnixLib 5.0.3.15,
+for !ReelEGL) before starting Reel. (Reel is built with UnixLib 5.0.3.17,
 which has what's needed.)
 The HEVC block's pictures (4K, 10-bit) are made ready for the screen on
 up to three of the other cores at once. *Set Reel$Converters to 1, 2 or
@@ -550,7 +550,7 @@ instead, as before 0.1.9, to compare.
 Needs
 -----
 Files over 2GB (up to 4GB-1, the largest RISC OS allows) play: Reel is
-built with UnixLib 5.0.3.15 (an unofficial fork of GCCSDK's UnixLib).
+built with UnixLib 5.0.3.17 (an unofficial fork of GCCSDK's UnixLib).
 Included: PThreadTicker 0.04, a small module from UnixLib (the C
 library Reel is built with) for its thread timer; !Run loads it (a copy
 merged into !System first). Reel plays files on one thread; a web

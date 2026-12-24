@@ -43,7 +43,11 @@ devkit 0.2.8 (sha256 111f82b5…; also `hwhevcdec.h`, `hevc_ctrls.h` and
 the full sha256.
 Without it, FFmpeg is built without h264_vchiq.
 
-**UnixLib 5.0.3.15**, in riscos-crossdev toolchain 1.17 (`libunixlib.a`
+**UnixLib 5.0.3.17**, in riscos-crossdev toolchain 1.19 (`libunixlib.a`
+sha256 9549eab2…111a; built from riscos-unixlib v5.0.3.17's diff,
+c93fe8af…), after riscos26 and Reel 0.1.33. FFmpeg and its libraries were
+rebuilt from clean with it.
+Before: **UnixLib 5.0.3.15**, in riscos-crossdev toolchain 1.17 (`libunixlib.a`
 sha256 89a3cf67…e1bd; built from riscos-unixlib v5.0.3.15's diff,
 eea9226b…), from riscos26 and Reel 0.1.33: threads on Multicore's MWC
 worker cores, which the apps use when MWC is loaded. FFmpeg and its

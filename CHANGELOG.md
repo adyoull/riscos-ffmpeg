@@ -5,6 +5,11 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
 
 ## Not released yet
 
+- **riscos-crossdev 1.19 (UnixLib 5.0.3.17)** (was 1.17 and 5.0.3.15): a
+  thread that's joined just as it ends can't be waited for for ever, and a
+  program that carries on after a caught fault keeps its registers. With MWC,
+  waiting for the network on another core keeps time. PThreadTicker is still
+  0.04.
 - **H.264 whose header is wrong about its picture order** (FFmpeg patch 0038).
   A stream says how many pictures it reorders; where it reorders more, the
   ARM's decoder dropped the ones that came out of order, up to half of them,
