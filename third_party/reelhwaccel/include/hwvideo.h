@@ -38,7 +38,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HWVIDEO_VERSION "0.18"
+#define HWVIDEO_VERSION "0.19"
 
 /* results (the same numbers as vcdec's and hevcdec's) */
 #define HWVIDEO_OK           0

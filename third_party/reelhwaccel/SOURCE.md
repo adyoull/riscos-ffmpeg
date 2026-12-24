@@ -14,6 +14,11 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.59, `riscos-reelhwaccel-devkit-0.2.59.tgz` (sha256
+  b703c58bf335c7d03cce9be9d4081468e10b8f75e71b591859d2cb0bdf80f258, dist/r113):
+  hwvideo 0.19: when the VPU of a program that has gone is taken over, that
+  program's buffers (29 MB) are freed too. Patches, interface and HWVideoIPU
+  0.03 as in 0.2.58.
 - Devkit 0.2.58, `riscos-reelhwaccel-devkit-0.2.58.tgz` (sha256
   32887f999b371114dc5e0fd72614209733e71b2266c6699a9626e3784619666b, dist/r111):
   hwvideo 0.18 and HWVideoIPU 0.03: the ARMX6's VPU starts its next picture
