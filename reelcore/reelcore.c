@@ -223,7 +223,7 @@ struct ReelCore {
     unsigned n_decoded, n_shown;
     unsigned n_sent;                   /* video packets the decoder took */
     unsigned n_sent_skipping;          /* ... with skip_frame on */
-    unsigned n_backwards;              /* pictures out with a time not after the last's */
+    unsigned n_backwards;              /* pictures out with a time not after the last's (the same counts too) */
     double last_dec_pts;               /* the last picture out's time (-1e9: none since a seek) */
     int64_t t_decode, t_audio, t_convert;   /* microseconds */
     int conv_w, conv_h;
@@ -1145,7 +1145,7 @@ static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *co
     c = open_with_opts(st, codec, &opts);
     av_dict_free(&opts);
 #ifdef REELCORE_HWVIDEO
-    if (!c && strstr(hwvideo_open_error(), "already running")) {
+    if (!c && !v->vpu_busy && strstr(hwvideo_open_error(), "already running")) {
         v->vpu_busy = 1;                   /* (for Media info) */
         av_log(NULL, AV_LOG_WARNING, "reelcore: another program has the i.MX6's VPU (or one that crashed left it "
                "running: a restart frees it)\n");
