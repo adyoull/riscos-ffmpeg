@@ -24,6 +24,10 @@ RMEnsure AcornSSL 0 IfThere System:Modules.Network.URL.AcornSSL Then RMLoad Syst
 | The ARMX6's VPU decodes H.264 with NXP's firmware, which !VPUFirmware
 | fetches (once its licence is accepted) into Choices:ReelHWAccel
 If "<ReelHWAccel$CODAFirmware>"="" Then IfThere Choices:ReelHWAccel.vpu_fw_imx6q Then Set ReelHWAccel$CODAFirmware Choices:ReelHWAccel.vpu_fw_imx6q
+| ... and the HWVideoIPU module (riscos-reelhwaccel) starts its next picture
+| from its own interrupt. It refuses to load on other machines: quietly
+| ignored there (X).
+X RMEnsure HWVideoIPU 0.03 RMLoad <ReelEGL$Dir>.HWVideoIPU
 | Hardware acceleration: the VideoOverlay module (in !System on RISC OS 5);
 | quiet if it's missing (then the picture is drawn as before)
 RMEnsure VideoOverlay 0.00 IfThere System:Modules.VideoOverlay Then RMLoad System:Modules.VideoOverlay

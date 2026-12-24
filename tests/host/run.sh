@@ -76,6 +76,27 @@ echo "== reorder_test (H.264 whose header says it reorders fewer pictures than i
 "$TOP/tests/qemu/aligntrap.sh" "$O/reorder_test" "$O/reorder_good.mkv" "$O/reorder_liar.mkv" 200 \
   "$O"/reorder_{deep,flat,opengop,mbaff,none}.mkv 2>&1 | grep -v "swscaler\|reelcore: " || bad=1
 
+# a stream whose picture rate changes part way, up and down; and ones whose
+# rate must be left alone: 23.976, a phone's uneven times, interlaced
+for r in 25 50; do
+  ffmpeg -v error -y -f lavfi -i testsrc2=size=320x192:rate=$r:duration=5 -c:v libx264 -x264-params bframes=3:keyint=50 \
+    -bsf:v h264_mp4toannexb "$O/rate_$r.ts"
+done
+printf "file '%s'\n" "$O/rate_25.ts" "$O/rate_50.ts" > "$O/rate_up.txt"
+printf "file '%s'\n" "$O/rate_50.ts" "$O/rate_25.ts" > "$O/rate_down.txt"
+for d in up down; do ffmpeg -v error -y -f concat -safe 0 -i "$O/rate_$d.txt" -c copy "$O/rate_$d.mkv"; done
+ffmpeg -v error -y -f lavfi -i testsrc2=size=320x192:rate=24000/1001:duration=5 -c:v libx264 "$O/rate_film.mkv"
+ffmpeg -v error -y -f lavfi -i testsrc2=size=320x192:rate=30:duration=6 -vf "setpts=PTS+0.012*sin(N*2.1)/TB,select='gt(mod(n,17),0)'" \
+  -fps_mode vfr -c:v libx264 -bf 0 "$O/rate_phone.mkv"
+ffmpeg -v error -y -f lavfi -i testsrc2=size=320x192:rate=50:duration=5 -vf interlace -c:v libx264 -flags +ildct+ilme \
+  "$O/rate_inter.mkv"
+$CC -I$S/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE -c "$HERE/rate_test.c" -o "$O/rate_test.o"
+arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -o "$O/rate_test" "$O/reelcore.o" \
+  "$O/fake_sdl_gl.o" "$O/fake_riscos.o" "$O/rate_test.o" $LIBS 2>/dev/null
+echo "== rate_test (the picture rate changing part way)"
+"$TOP/tests/qemu/aligntrap.sh" "$O/rate_test" "$O/rate_up.mkv" 0 50 "$O/rate_down.mkv" 0 25 "$O/rate_film.mkv" 23.976 0 \
+  "$O/rate_phone.mkv" 0 0 "$O/rate_inter.mkv" 25 0 2>&1 | grep -v "swscaler\|reelcore: " || bad=1
+
 # the sound changing part way (channels, rate): the resampler made again
 $CC -I$S/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE -c "$HERE/sound_change_test.c" -o "$O/sound_change_test.o"
 arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -o "$O/sound_change_test" "$O/reelcore.o" \

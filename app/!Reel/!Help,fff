@@ -305,7 +305,8 @@ screen), and on TRGB screens too; otherwise the image processor (IPU2)
 does. (It's as quick as the GPU at scaling 1080p. *Set REELCORE_GPU_MAX
 to a number of pixels, such as 2073600 for 1080p, to give those to the
 GPU too.) The HWVideoIPU module inside !Reel (loaded by !Run, and
-only on an ARMX6) lets Reel sleep while the image processor works.
+only on an ARMX6) lets Reel sleep while the image processor works, and
+keeps the video processor going between Reel's turns.
 Subtitles, the stats on the picture, and the Fill or Original picture
 sizes are drawn by the CPU as before. *Set Reel$IPU 0 before starting
 Reel turns both off.

@@ -78,7 +78,7 @@
 #include <stdint.h>
 #include "hevc_ctrls.h"
 
-#define HEVCDEC_VERSION "0.1.23"
+#define HEVCDEC_VERSION "0.1.24"
 
 #define HEVCDEC_OK           0
 #define HEVCDEC_ERROR       -1   /* hevcdec_error says why */
@@ -308,6 +308,8 @@ int hevcdec_frame_buffer(const hevcdec_frame *f, hevcdec_buffer *b);
 const char *hevcdec_error(const hevcdec *d);
 void hevcdec_get_stats(const hevcdec *d, hevcdec_stats *s);
 void hevcdec_close(hevcdec *d);
+/* (0.1.24) nothing more logged: for a log handle about to go before the decoder does. Any core */
+void hevcdec_no_log(hevcdec *d);
 
 /* (0.1.14) The decoder still open, if any, closed with its frames.
    Registered with atexit by the first hevcdec_open, so a program that
@@ -315,5 +317,23 @@ void hevcdec_close(hevcdec *d);
    claimed. UnixLib doesn't run atexit's when a signal ends a program: a
    program can call this from its own handler. */
 void hevcdec_close_all(void);
+
+/* (0.1.24) A decoder's buffers kept when it's done with them, up to
+   max_bytes in all, for the next decoder this program opens. Most of what
+   opening a decoder and making its frames costs is claiming their memory a
+   page at a time; a second film of the same size has it already. 0 (as at
+   the start): nothing is kept, and what was kept is given back now.
+   What's kept is taken from the machine until the program gives it back:
+   with hevcdec_keep_buffers(0) (when it's been idle for a while, say), by
+   opening a film of another size (the frames), by hevcdec_close_all, or by
+   exiting (as hevcdec_close_all: atexit). If a buffer can't be made, what's
+   kept is given back and it's tried again. A frame's buffer may then be
+   memory an earlier frame had, whatever decoder it was: a program that gave
+   a frame to other hardware must have finished with it before it frees the
+   frame, as always. Under RISC OS on Linux the buffers are Linux's and none
+   are kept. Core 0 only (HEVCDEC_ERROR on an MWC worker, nothing changed). */
+int hevcdec_keep_buffers(size_t max_bytes);
+/* bytes kept now, no decoder's (0 if none) */
+size_t hevcdec_kept_bytes(void);
 
 #endif

@@ -1,6 +1,6 @@
-From 96262307deab2e85ce458b22e1b64e9d33936250 Mon Sep 17 00:00:00 2001
+From b1934750abe129a42e1e7ece1524486917dac02b Mon Sep 17 00:00:00 2001
 From: Andrew Youll <andrewyoull86@gmail.com>
-Date: Mon, 21 Dec 2026 14:54:10 +0000
+Date: Thu, 24 Dec 2026 13:50:46 +0000
 Subject: [PATCH] avcodec: h264_reelhw, H.264 on RISC OS's hardware decoder,
  whichever  the machine has
 
@@ -24,8 +24,8 @@ or ReelHWAccel$Backend), zero_copy, out_buffers, drop_before.
  configure              |   6 +
  libavcodec/Makefile    |   1 +
  libavcodec/allcodecs.c |   1 +
- libavcodec/reelhwdec.c | 462 +++++++++++++++++++++++++++++++++++++++++
- 4 files changed, 470 insertions(+)
+ libavcodec/reelhwdec.c | 473 +++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 481 insertions(+)
  create mode 100644 libavcodec/reelhwdec.c
 
 diff --git a/configure b/configure
@@ -92,10 +92,10 @@ index 5014510..14defac 100644
  extern const FFCodec ff_h264_qsv_decoder;
 diff --git a/libavcodec/reelhwdec.c b/libavcodec/reelhwdec.c
 new file mode 100644
-index 0000000..30671ae
+index 0000000..c4bede2
 --- /dev/null
 +++ b/libavcodec/reelhwdec.c
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,473 @@
 +/*
 + * h264_reelhw: H.264 decoded by whichever hardware decoder this RISC OS
 + * machine has, through riscos-reelhwaccel's hwvideo: the VideoCore on a
@@ -459,6 +459,17 @@ index 0000000..30671ae
 +            s->skip_set = mode;
 +        }
 +    }
++    /* a packet that's waiting goes first, even when a picture is ready: the decoder then has the next one before
++       it needs it (the ARMX6's VPU starts it from its own interrupt), if the caller keeps some packets ahead */
++    if (!s->pkt->size && !s->draining) {
++        r = ff_decode_get_packet(avctx, s->pkt);
++        if (r == AVERROR_EOF)
++            s->draining = 1;
++        else if (r < 0 && r != AVERROR(EAGAIN))
++            return r;
++    }
++    if (s->pkt->size && (r = send_pkt(avctx, s)) < 0)
++        return r;
 +    for (;;) {
 +        hwvideo_frame *f;
 +        int progress = 0;

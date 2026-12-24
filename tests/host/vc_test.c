@@ -76,6 +76,12 @@ static AVFrame *vpu_held;
 #define VPU_QUEUE 8
 static double vpu_run, vpu_ready;
 static int vpu_in, vpu_wait_opt = -1;
+/* ... going on by itself (HWVideoIPU 0.03's interrupt): each picture is done
+   vpu_run after the one before, or after its packet came, whether the
+   program looked or not; so one look can find several done */
+static int vpu_irq, vpu_sent, vpu_handed;
+static double vpu_done[1024];
+static int vpu_low;                          /* the fewest it held with reelcore's queue full, from 1 s on */
 #ifdef REELCORE_HWVIDEO
 /* hwvideo's probe, for the backend h264_reelhw would use: this one */
 #include <hwvideo.h>
@@ -404,7 +410,7 @@ static void stash_clear(void)
     while (stash_n)
         av_frame_free(&stash[--stash_n]);
     releasing = 0;
-    vpu_in = 0;
+    vpu_in = vpu_sent = vpu_handed = 0;
     vpu_ready = 0;
 }
 
@@ -509,6 +515,10 @@ int __wrap_avcodec_send_packet(AVCodecContext *c, const AVPacket *p)
             return AVERROR(EAGAIN);
         sent = __real_avcodec_send_packet(c, p);
         vpu_in += sent >= 0;
+        if (sent >= 0 && vpu_sent < 1024) {
+            double from = vpu_sent ? vpu_done[vpu_sent - 1] : 0;
+            vpu_done[vpu_sent++] = (from > fake_time ? from : fake_time) + vpu_run;
+        }
         return sent;
     }
     if (c == vc_ctx && p && refuse_many) {
@@ -557,8 +567,9 @@ int __wrap_avcodec_receive_frame(AVCodecContext *c, AVFrame *f)
         }
         if (vpu_wait_opt && fake_time < vpu_ready)
             fake_time = vpu_ready;
-        if (fake_time < vpu_ready)
+        if (vpu_irq ? vpu_handed >= vpu_sent || fake_time < vpu_done[vpu_handed] : fake_time < vpu_ready)
             return AVERROR(EAGAIN);
+        vpu_handed++;
         av_frame_move_ref(f, stash[0]);
         av_frame_free(&stash[0]);
         memmove(stash, stash + 1, --stash_n * sizeof stash[0]);
@@ -735,6 +746,8 @@ static void play(const char *clip, int flags, run_t *out)
         }
         r = reelcore_update(v);
         reelcore_stats(v, &st);
+        if (vpu_run > 0 && fake_time - t0 > 1 && st.pictures_waiting >= 4 && fake_time - t0 < 4 && vpu_sent - vpu_handed < vpu_low)
+            vpu_low = vpu_sent - vpu_handed;
         if (st.hb_left_for_converters != left_before) {
             /* a due picture left for the workers (real threads, real time):
                this update's 2 ms of fake time take as long really, as they
@@ -1139,9 +1152,9 @@ int main(int argc, char **argv)
           decoder_line(a.info), zero_copy, out_buffers, a.decoder, a.end, a.decoded, poll_gained);
     /* ... and behind (a slow machine): non-reference pictures not decoded
        (skip_frame NONREF, devkit 0.2.39's coda) while it catches up */
-    slow = 0.06;
+    vpu_run = 0.06;
     play(argv[1], 0, &a);
-    slow = 0;
+    vpu_run = 0;
     printf("  h264_reelhw on coda, slow: %u shown, skip spells %u, most skipped %d, end %d\n", a.shown, a.skip_spells,
            a.max_skip, a.end);
     CHECK(a.end && a.skip_spells > 0 && a.max_skip == 1 && a.shown > 0,
@@ -1158,6 +1171,18 @@ int main(int argc, char **argv)
           !fell_back, "wait 0: asked %d, end %d, %u decoded (%u), %u shown, %u late", vpu_wait_opt, a.end, a.decoded, ref.decoded,
           a.shown, a.late);
     CHECK(looks < (int)a.decoded * 6, "wait 0: %d looks for %u pictures: no sleep with enough in hand", looks, a.decoded);
+    /* ... a quick one going on by itself (HWVideoIPU 0.03): it has packets
+       ahead with the queue of pictures full too, as its interrupt starts the
+       next only from what it holds */
+    vpu_run = 0.001;
+    vpu_irq = 1;
+    vpu_low = 99;
+    play(argv[1], 0, &a);
+    printf("  h264_reelhw on coda, 1 ms a picture: at least %d packets with it, %u shown, %u late, end %d\n", vpu_low, a.shown,
+           a.late, a.end);
+    CHECK(vpu_low >= 4 && vpu_low < 99 && a.end && a.decoded == ref.decoded && !a.late,
+          "a quick VPU: left with %d packets (want 4 or more), %u of %u decoded, %u late", vpu_low, a.decoded, ref.decoded, a.late);
+    vpu_irq = 0;
     sleeps = 0;
     step_check(argv[1]);
     far_seek_check(argv[1]);

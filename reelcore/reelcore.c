@@ -88,6 +88,10 @@ static void cur_changed(ReelCore *v);
 #define READ_BUDGET   64     /* packets read per reelcore_update at most */
 #define DECODE_BUDGET 8      /* video packets decoded per reelcore_update at most */
 #define VPU_CATCH_UP  0.05   /* seconds the ARMX6's VPU is fed back to back, behind (fill) */
+#define VPU_AHEAD     6      /* pictures it has been given and not handed out yet, kept at (vpu_feed) */
+#define VPU_SENT      32     /* ... its last packets' times remembered (more than it and FFmpeg hold) */
+#define RATE_PKTS     24     /* packets the stream's picture rate is told from (rate_note) */
+#define RATE_CHANGE   0.15   /* ... taken when it differs by this much */
 #define VPK_MAX_BYTES (48 << 20)  /* video packets read ahead (for the sound) at most */
 #define LATE_SKIP     0.3    /* this far behind: skip decoding non-reference frames, */
 #define LATE_KEYS     1.5    /* this far: decode only keyframes, */
@@ -222,6 +226,9 @@ struct ReelCore {
     /* for reelcore_stats */
     unsigned n_decoded, n_shown;
     unsigned n_sent;                   /* video packets the decoder took */
+    double rate_pts[RATE_PKTS];        /* the times of the last video packets read (rate_note) */
+    int rate_n;
+    int from_io;                       /* read through the caller's callbacks (reelcore_open_io) */
     unsigned n_sent_skipping;          /* ... with skip_frame on */
     unsigned n_backwards;              /* pictures out with a time not after the last's (the same counts too) */
     double last_dec_pts;               /* the last picture out's time (-1e9: none since a seek) */
@@ -296,6 +303,10 @@ struct ReelCore {
     int vc_vpu;                        /* ... the i.MX6's VPU (not the VideoCore) */
     int vpu_busy;                      /* the i.MX6's VPU refused: another program has it */
     int vc_rgb;                        /* ... its pictures convertible by the IPU (REELCORE_HW_RGB, zero copy) */
+    int vc_keep;                       /* ... pictures it has buffers for reelcore to keep (pics_wanted) */
+    double sent_pts[VPU_SENT];         /* the i.MX6's VPU: the times of the last packets it was given (vpu_ahead) */
+    int sent_n;
+    int feeding;                       /* vpu_feed: packets given though the queue of pictures is full */
     int vc_inplace;                    /* ... its pictures left in its buffers (REELCORE_HW_RGB or _YUV) */
     AVFrame *rgb_frame;                /* the picture being shown (reelcore_draw_hw_start), held until done */
     int64_t rgb_t0, t_rgb;             /* when it started; total time from start to done (us) */
@@ -1119,7 +1130,11 @@ static const char *reelhw_backend(AVStream *st, unsigned *features)
 static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *codec, const char *name)
 {
     AVRational fr = st->avg_frame_rate.num > 0 ? st->avg_frame_rate : st->r_frame_rate;
-    int keep = pics_for(fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25) + 2;
+    double rate = fr.num > 0 && fr.den > 0 ? av_q2d(fr) : 25;
+    int keep;
+    if (v->from_io && rate < 50)
+        rate = 50;                         /* (a browser's stream may go from 25 to 50 a second: rate_note) */
+    keep = pics_for(rate) + 2;
     AVDictionary *opts = NULL;
     AVCodecContext *c;
     unsigned features = 0;
@@ -1161,6 +1176,8 @@ static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *co
         v->gpu_max = e && *e ? strtol(e, NULL, 10) : GPU_MAX_PIXELS;
     }
     v->vc_inplace = vpu && (rgb || yuv);
+    v->vc_keep = !vpu || v->vc_inplace ? keep - 2 : 0;
+    v->sent_n = 0;
     v->vc = 1;
     v->vc_drop = INT64_MIN;
     av_log(NULL, AV_LOG_INFO, "reelcore: H.264 decoded by the %s\n", v->vc_name);
@@ -2141,6 +2158,7 @@ ReelCore *reelcore_open_io(const ReelCoreIO *video, const ReelCoreIO *audio, int
         reelcore_close(v);
         return NULL;
     }
+    v->from_io = 1;
     n->forward_only = !video->seek || (audio && !audio->seek);
     return net_start(v, flags);
 }
@@ -3938,9 +3956,12 @@ static void pkt_give_back(ReelCore *v, AVPacket **p)
         av_packet_free(p);
 }
 
+static void rate_note(ReelCore *v, const AVPacket *p);
+
 static int vpk_push(ReelCore *v, AVPacket *pkt)
 {
     AVPacket *p;
+    rate_note(v, pkt);
     if (v->vpk_n == v->vpk_cap) {
         int cap = v->vpk_cap ? v->vpk_cap * 2 : 256;
         AVPacket **q = av_malloc_array(cap, sizeof(*q));
@@ -3960,6 +3981,47 @@ static int vpk_push(ReelCore *v, AVPacket *pkt)
     v->vpk_n++;
     v->vpk_bytes += p->size;
     return 0;
+}
+
+static int rate_cmp(const void *a, const void *b)
+{
+    double d = *(const double *)a - *(const double *)b;
+    return d < 0 ? -1 : d > 0;
+}
+
+/* The picture rate follows the stream's: iPlayer's goes from 25 a second to
+   50 in one stream, and v->fps (how many pictures to keep ahead, and what
+   counts as late) stayed at 25 (Strada, 24 Dec 2026). From the times of the
+   last RATE_PKTS packets, in order, without the first and last few (pictures
+   still to come between them): a steady rate more than RATE_CHANGE from
+   v->fps replaces it. Not steady (a phone's video, a join, both rates in
+   there): left alone. Nor for interlaced video, whose packets may be fields. */
+static void rate_note(ReelCore *v, const AVPacket *p)
+{
+    enum { EDGE = 4, LAST = RATE_PKTS - 1 - EDGE };
+    double t[RATE_PKTS], step, rate, lo = 1e9, hi = 0;
+    int order = v->vst->codecpar->field_order;
+    if (p->pts == AV_NOPTS_VALUE || v->seen_interlaced || (order != AV_FIELD_UNKNOWN && order != AV_FIELD_PROGRESSIVE))
+        return;
+    v->rate_pts[v->rate_n++ % RATE_PKTS] = p->pts * av_q2d(v->vst->time_base);
+    if (v->rate_n < RATE_PKTS)
+        return;
+    memcpy(t, v->rate_pts, sizeof(t));
+    qsort(t, RATE_PKTS, sizeof(t[0]), rate_cmp);
+    step = (t[LAST] - t[EDGE]) / (LAST - EDGE);
+    for (int i = EDGE; i < LAST; i++) {
+        lo = FFMIN(lo, t[i + 1] - t[i]);
+        hi = FFMAX(hi, t[i + 1] - t[i]);
+    }
+    if (step < 1 / 300.0 || step > 1 || lo < step * 0.75 || hi > step * 1.25)
+        return;
+    rate = 1 / step;
+    if (fabs(rate - rint(rate)) < rate * 0.005)
+        rate = rint(rate);                 /* (milliseconds, in Matroska) */
+    if (v->fps > 0 && fabs(rate / v->fps - 1) < RATE_CHANGE)
+        return;
+    av_log(NULL, AV_LOG_VERBOSE, "reelcore: %.4g pictures a second now (the stream said %.4g)\n", rate, v->fps);
+    v->fps = rate;
 }
 
 static AVPacket *vpk_pop(ReelCore *v)
@@ -4155,7 +4217,7 @@ static int receive_all(ReelCore *v, AVCodecContext *dec, int video)
 static int decode_frames(ReelCore *v, AVCodecContext *dec, AVPacket *pkt, int video)
 {
     int ret, r = 0;
-    if (video && v->vmore && (r = receive_all(v, dec, video)) == 2)
+    if (video && v->vmore && !v->feeding && (r = receive_all(v, dec, video)) == 2)
         return 0;                          /* still full: nothing sent */
     {
         int64_t ts = av_gettime_relative();
@@ -4462,6 +4524,8 @@ static int hb_waiting(const ReelCore *v)
 static int pics_wanted(const ReelCore *v)
 {
     int n = pics_for(v->fps > 0 ? v->fps * (v->speed > 1 ? v->speed : 1) : 25);
+    if (v->vc && v->vc_keep && n > v->vc_keep)
+        n = v->vc_keep;                    /* (the decoder's own buffers: it was opened with this many) */
     /* The HEVC block's frames above 1080p: each picture ahead holds a
        12.6 MB (8-bit) or 16.6 MB (10-bit) frame, as do the decoder's own
        (about 6) and the one shown. At 4K 60 fps 8 ahead were 133 MB of
@@ -4514,13 +4578,75 @@ static void demux_ended(ReelCore *v, int ret)
 
 /* Reads until there's a little sound queued and a video packet to decode,
    then decodes pictures until a few are ready. */
+/* ---- packets kept ahead with the ARMX6's VPU ----
+   HWVideoIPU 0.03 starts the VPU's next picture from its own interrupt, if
+   the decoder already has the packet (riscos-reelhwaccel devkit 0.2.58).
+   Packets were only given to it when there was room for a picture, so with
+   the queue full it ran out, and stood idle until the next update: iPlayer's
+   960x540 at 50 a second got about 30 (Strada, 24 Dec 2026), though a picture
+   takes the VPU 7 ms. So it's given packets whether there's room or not,
+   while fewer than VPU_AHEAD of its pictures are still to come. */
+
+/* A packet the decoder took */
+static void sent_note(ReelCore *v, const AVPacket *p)
+{
+    v->n_sent++;
+    if (v->vdec->skip_frame > AVDISCARD_DEFAULT)
+        v->n_sent_skipping++;
+    if (v->vc_vpu)
+        v->sent_pts[v->sent_n++ % VPU_SENT] = p->pts == AV_NOPTS_VALUE ? -1e9 : p->pts * av_q2d(v->vst->time_base);
+}
+
+/* The pictures the VPU has yet to give, of the packets it was given: those
+   after the last one out, and not to be dropped as late (drop_before), by
+   their times, as skipped pictures never come out */
+static int vpu_ahead(const ReelCore *v)
+{
+    double from = v->last_dec_pts;
+    int n = 0;
+    if (v->vc_drop != INT64_MIN)
+        from = FFMAX(from, v->vc_drop * av_q2d(v->vst->time_base) - 1e-6);
+    for (int i = 0; i < FFMIN(v->sent_n, VPU_SENT); i++)
+        n += v->sent_pts[i] > from;
+    return n;
+}
+
+/* How many more packets the VPU should have now */
+static int vpu_short(const ReelCore *v)
+{
+    if (!v->vc_vpu || v->vc_failed || v->paused || v->vflushed || v->seek_target >= 0)
+        return 0;
+    return FFMAX(VPU_AHEAD - vpu_ahead(v), 0);
+}
+
+static void vpu_feed(ReelCore *v)
+{
+    AVPacket *p;
+    for (int n = 0; n < VPU_AHEAD && v->vpk_n && vpu_short(v); n++) {
+        int taken;
+        if (v->vpk[v->vpk_head]->pts == AV_NOPTS_VALUE)
+            break;                         /* (no telling how far ahead it is) */
+        p = vpk_pop(v);
+        check_late(v, p);
+        v->feeding = 1;
+        taken = decode(v, v->vdec, p, 1);
+        v->feeding = 0;
+        if (!taken) {
+            vpk_unpop(v, p);               /* (its input full: enough) */
+            break;
+        }
+        sent_note(v, p);
+        pkt_give_back(v, &p);
+    }
+}
+
 static void fill(ReelCore *v)
 {
     v->aq_valid = 0;                       /* (queued_audio_est: the device asked again) */
     for (int budget = READ_BUDGET; budget > 0 && !v->eof_demux; budget--) {
         rgb_advance(v);
         int need_a = v->apk_n == 0 && queued_audio_est(v) < v->ahead && v->dev && !v->stalled;
-        int need_v = v->qn < pics_wanted(v) && v->vpk_n == 0;
+        int need_v = v->vpk_n < (v->qn < pics_wanted(v)) + vpu_short(v);
         int ret, kind;
         if (!need_a && !need_v)
             break;
@@ -4622,9 +4748,7 @@ static void fill(ReelCore *v)
                 vpk_unpop(v, p);           /* the decoder full and so is the queue: later */
                 break;
             }
-            v->n_sent++;
-            if (v->vdec->skip_frame > AVDISCARD_DEFAULT)
-                v->n_sent_skipping++;
+            sent_note(v, p);
             pkt_give_back(v, &p);
         } else if (v->eof_demux && !v->vflushed) {
             v->vflushed = 1;
@@ -4632,6 +4756,7 @@ static void fill(ReelCore *v)
         } else
             break;
     }
+    vpu_feed(v);
     if (!v->adec)
         v->eof_audio = v->eof_demux;
 }
@@ -5212,6 +5337,7 @@ int reelcore_seek(ReelCore *v, double seconds)
     vpk_clear(v);
     apk_clear(v);
     v->last_dec_pts = -1e9;
+    v->sent_n = v->rate_n = 0;
     v->aflushed = 0;
     v->vflushed = 0;
     v->eof_demux = v->eof_video = v->eof_audio = 0;

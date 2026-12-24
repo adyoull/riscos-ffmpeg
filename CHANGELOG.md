@@ -10,6 +10,15 @@ tags are `reel-0.1.1` … `reel-0.1.9`).
   program that carries on after a caught fault keeps its registers. With MWC,
   waiting for the network on another core keeps time. PThreadTicker is still
   0.04.
+- **The ARMX6's VPU doesn't wait for Reel between pictures**
+  (riscos-reelhwaccel devkit 0.2.58, HWVideoIPU 0.03, now in !ReelEGL too): it
+  starts the next one from its own interrupt, and reelcore keeps packets with
+  it whether there's room for more pictures or not. A VPU left running by a
+  program that crashed is taken over, with no restart.
+- **A stream that changes its picture rate part way** (a browser's, from 25 a
+  second to 50): reelcore follows it. How many pictures to keep ready, and
+  what counts as late, stayed at the first rate.
+- Built with riscos-mesa's 20.3.5-36 devkit.
 - **H.264 whose header is wrong about its picture order** (FFmpeg patch 0038).
   A stream says how many pictures it reorders; where it reorders more, the
   ARM's decoder dropped the ones that came out of order, up to half of them,

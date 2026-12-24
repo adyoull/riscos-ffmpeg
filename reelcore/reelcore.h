@@ -243,7 +243,7 @@ int reelcore_media_info(const ReelCore *v, char *buf, int size);
 typedef struct ReelCoreStats {
     double position, clock;
     int clock_source;                 /* 0 timer, 1 sound, 2 paused */
-    double fps;                       /* the video's own frame rate */
+    double fps;                       /* the video's own frame rate (followed if it changes part way) */
     unsigned decoded;                 /* pictures decoded */
     unsigned shown;                   /* pictures handed out (REELCORE_NEW_FRAME) */
     unsigned late;                    /* pictures skipped as late */

@@ -154,8 +154,8 @@ PY
     "$ELF2AIF" -e "$TMP/$lc.elf" "$R/!RunImage,ff8" >/dev/null
   fi
   cp "$TOP/third_party/pthreadticker/PThrTicker" "$R/PThrTicker,ffa"
-  # (Reel) the ARMX6's IPU2 interrupt module (riscos-reelhwaccel's HWVideoIPU, devkit 0.2.45): !Run loads it
-  [ "$app" = Reel ] && cp "$TOP/third_party/reelhwaccel/modules/HWVideoIPU,ffa" "$R/HWVideoIPU,ffa"
+  # the ARMX6's IPU2 and VPU interrupt module (riscos-reelhwaccel's HWVideoIPU, 0.03 from devkit 0.2.58): !Run loads it
+  cp "$TOP/third_party/reelhwaccel/modules/HWVideoIPU,ffa" "$R/HWVideoIPU,ffa"
   mkdir -p "$R/docs/source/c" "$R/docs/source/h"
   cp -r "$D/Licences" "$R/docs/Licences"
   cp "$TOP/player/reel.c"  "$R/docs/source/c/reel,fff"

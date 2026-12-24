@@ -1,4 +1,4 @@
-From ca76c282f013be9f4a004d71a72757f30a48b694 Mon Sep 17 00:00:00 2001
+From 3c87661c815f7ec147cbf844ba1eb4b9d0df3045 Mon Sep 17 00:00:00 2001
 From: Andrew Youll <andrewyoull86@gmail.com>
 Date: Fri, 2 Oct 2026 12:40:07 +0100
 Subject: [PATCH] avcodec: h264_vchiq, H.264 decoded by the Raspberry Pi's

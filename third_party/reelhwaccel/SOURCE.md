@@ -14,6 +14,14 @@ the EGL examples with `-lvcdec`, and the devkit carries `libvcdec.a`.
   `lib/libvcdec.a`, `COPYING`, `README.md`. `Licence` is ours, packaged
   as docs.Licences.ReelHWAccel.
   Patch 0021 is the devkit's `ffmpeg/0001-avcodec-h264_vchiq.patch`.
+- Devkit 0.2.58, `riscos-reelhwaccel-devkit-0.2.58.tgz` (sha256
+  32887f999b371114dc5e0fd72614209733e71b2266c6699a9626e3784619666b, dist/r111):
+  hwvideo 0.18 and HWVideoIPU 0.03: the ARMX6's VPU starts its next picture
+  from its own interrupt, if it has the packet (reelcore's vpu_feed); a VPU
+  left running by a program that has gone is taken over; a decoder closed on
+  a worker core no longer logs to a handle that may have been freed. Patch
+  0033 has the devkit's 0004 (a waiting packet taken at each call); 0021 and
+  0027 are the same as before, and 0023 as below. `hevcdec_keep_buffers` isn't used.
 - Devkit 0.2.57, `riscos-reelhwaccel-devkit-0.2.57.tgz` (sha256
   04374f4aa4458de26e0d59a6aaf87be173661ecc3545c57db67785883ecf97ea, dist/r110),
   in riscos26 and Reel 0.1.33: hwvideo 0.17: a stream whose picture size goes up part way no longer has

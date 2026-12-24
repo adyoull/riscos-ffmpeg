@@ -44,7 +44,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define VCDEC_VERSION "0.4.20"
+#define VCDEC_VERSION "0.4.21"
 
 /* results */
 #define VCDEC_OK           0
@@ -231,6 +231,8 @@ int vcdec_flush(vcdec *d);
 
 /* Pictures still held stay valid until released. */
 void vcdec_close(vcdec *d);
+/* (0.4.21) nothing more logged: for a log handle about to go before the decoder does. Any core */
+void vcdec_no_log(vcdec *d);
 
 /* (0.4.3) Every decoder still open closed, and pictures still held freed
    with it. Registered with atexit by the first vcdec_open, so a program
