@@ -91,6 +91,8 @@ int hwvideo_probe(const hwvideo_config *c, hwvideo_caps *caps)
     return fake_backend ? HWVIDEO_OK : HWVIDEO_UNSUPPORTED;
 }
 void hwvideo_close_all(void) { }
+static const char *fake_open_error = "";
+const char *hwvideo_open_error(void) { return fake_open_error; }
 /* hwvideo 0.13's hwvideo_frame_show (the ARMX6): a stand-in "screen"
    (fake_screen, fake_screen_pitch bytes a row) whose rectangle it's given
    is written with 0x77 bytes once on the screen, after rgb_polls_left
@@ -1965,6 +1967,21 @@ int main(int argc, char **argv)
           a.shown, ref.shown, a.decoder);
     fail_after = -1;
     fail_in_send = 0;
+
+    /* the VPU refused because another program has it: Media info says so, and
+       not when it's refused for another reason */
+    for (int busy = 0; busy < 2; busy++) {
+        reelhw_mode = 2;
+        refuse_open = 1;               /* (h264_vchiq too) */
+        fake_backend = "coda";
+        fake_open_error = busy ? "coda: firmware is already running in the VPU (another program's)" : "coda: too big";
+        play(argv[1], 0, &a);
+        CHECK(a.decoder == REELCORE_DECODER_ARM && !strstr(a.info, "another program has the i.MX6 VPU") == !busy,
+              "the VPU refused, %s: decoder %d, Media info \"%s\"", busy ? "in use" : "not in use", a.decoder, decoder_line(a.info));
+    }
+    reelhw_mode = refuse_open = 0;
+    fake_backend = NULL;
+    fake_open_error = "";
 
 #ifdef REELCORE_HEVCDEC
     /* a crash handler's reelcore_hw_close_all: the HEVC block's decoders

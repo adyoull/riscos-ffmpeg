@@ -52,6 +52,9 @@ typedef struct ReelCore ReelCore;
                                    pictures kept as its own buffers (zero copy), for the IPU to read */
 #define REELCORE_HW_YUV    512  /* the program will have a GPU read the decoder's own pictures (reelcore_hw_yuv):
                                    the ARMX6's VPU's kept as its buffers (zero copy), as for REELCORE_HW_RGB */
+#define REELCORE_OWN_THREAD 1024 /* reelcore_update is called from a thread that does nothing else and sleeps
+                                   between calls (reelcore_idle_time), not from a Wimp_Poll loop: it then never
+                                   lingers to give the reader thread time, which it gets while the caller sleeps */
 
 /* reelcore_update results */
 #define REELCORE_SAME_FRAME 0   /* nothing new to show */
@@ -308,6 +311,12 @@ typedef struct ReelCoreStats {
     double hw_rgb_time;               /* ... seconds from start to on the screen, in all (not the CPU's) */
     unsigned hw_rgb_refused;          /* refused (drawn by swscale) */
     int hw_way;                       /* the way hwvideo_frame_show last took: REELCORE_HW_WAY_* */
+    /* where pictures went that were never decoded (running totals): given -
+       decoded, less the few still in the decoder, didn't come out of it.
+       With given_skipping standing still, skipping isn't why */
+    unsigned given;                   /* video packets (a picture each, mostly) the decoder took */
+    unsigned given_skipping;          /* ... while told to skip some (non-reference ones, all but keyframes) */
+    int reorder;                      /* pictures the decoder holds back to put them in order (B-frames) */
 } ReelCoreStats;
 void reelcore_stats(const ReelCore *v, ReelCoreStats *st);
 
@@ -620,17 +629,21 @@ int reelcore_step_back(ReelCore *v);
 void reelcore_attach(ReelCore *v, void *data, void (*release)(void *data));
 void *reelcore_attachment(const ReelCore *v);
 
-/* Closes every hardware decoder the program has open (the Pi's VideoCore,
-   the Pi 4's HEVC block), with the pictures they still hold. For a handler
-   of a signal that ends the program (a crash): RISC OS doesn't free them,
-   so one left open holds the VideoCore's memory, and every later hardware
-   decode fails, until a restart. (They're closed at a normal exit anyway.)
-   Nothing to do in a build without them. */
 /* A hardware decoder that only works when called (the ARMX6's VPU) given
    a call between the player's own steps, such as after converting a
    picture and after drawing it: pictures it has finished are queued and
    its next started. Cheap; does nothing for other decoders. */
 void reelcore_poll_decoder(ReelCore *v);
+/* Closes every hardware decoder the program has open (the Pi's VideoCore,
+   the Pi 4's HEVC block, the ARMX6's VPU), with the pictures they still hold.
+   - For a handler of a signal that ends the program (a crash): RISC OS
+     doesn't free them, so one left open holds the VideoCore's memory or the
+     VPU, and every later hardware decode fails, until a restart. (They're
+     closed at a normal exit anyway.)
+   - For a program that stays on after its last reelcore_close: the ARMX6's
+     VPU is kept ready for the next video otherwise, and no other program
+     can use it. Call it with no player open; the next one opens as usual.
+   Nothing to do in a build without them. */
 void reelcore_hw_close_all(void);
 
 #ifdef __cplusplus

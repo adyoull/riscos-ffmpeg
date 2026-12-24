@@ -222,6 +222,7 @@ struct ReelCore {
     /* for reelcore_stats */
     unsigned n_decoded, n_shown;
     unsigned n_sent;                   /* video packets the decoder took */
+    unsigned n_sent_skipping;          /* ... with skip_frame on */
     unsigned n_backwards;              /* pictures out with a time not after the last's */
     double last_dec_pts;               /* the last picture out's time (-1e9: none since a seek) */
     int64_t t_decode, t_audio, t_convert;   /* microseconds */
@@ -293,6 +294,7 @@ struct ReelCore {
                                           ARMX6's VPU) or h264_vchiq (the VideoCore) */
     char vc_name[48];                  /* ... which, for Media info and the log */
     int vc_vpu;                        /* ... the i.MX6's VPU (not the VideoCore) */
+    int vpu_busy;                      /* the i.MX6's VPU refused: another program has it */
     int vc_rgb;                        /* ... its pictures convertible by the IPU (REELCORE_HW_RGB, zero copy) */
     int vc_inplace;                    /* ... its pictures left in its buffers (REELCORE_HW_RGB or _YUV) */
     AVFrame *rgb_frame;                /* the picture being shown (reelcore_draw_hw_start), held until done */
@@ -1142,6 +1144,13 @@ static AVCodecContext *open_hw_h264(ReelCore *v, AVStream *st, const AVCodec *co
         av_dict_set_int(&opts, "out_buffers", bufs > 16 ? 16 : bufs, 0);
     c = open_with_opts(st, codec, &opts);
     av_dict_free(&opts);
+#ifdef REELCORE_HWVIDEO
+    if (!c && strstr(hwvideo_open_error(), "already running")) {
+        v->vpu_busy = 1;                   /* (for Media info) */
+        av_log(NULL, AV_LOG_WARNING, "reelcore: another program has the i.MX6's VPU (or one that crashed left it "
+               "running: a restart frees it)\n");
+    }
+#endif
     if (!c)
         return NULL;
     snprintf(v->vc_name, sizeof(v->vc_name), "%s (%s)", which ? which : "hardware decoder", name);
@@ -2028,6 +2037,8 @@ static void net_give_time(ReelCore *v, int ms)
 {
 #ifdef __riscos__
     int64_t end = av_gettime_relative() + ms * 1000;
+    if (v->flags & REELCORE_OWN_THREAD)    /* (the reader runs while the caller's thread sleeps) */
+        return;
     for (;;) {
         int enough;
         pthread_mutex_lock(&v->net->lock);
@@ -2439,7 +2450,8 @@ int reelcore_debug(const ReelCore *v, char *buf, int size)
     /* the decoder's side: packets given, the next one's time, the pictures
        waiting's times, and pictures out of order (a hardware decoder that
        stopped keeping up) */
-    n += snprintf(buf + n, size - n, "; video: %u packets given, %u out of order", v->n_sent, v->n_backwards);
+    n += snprintf(buf + n, size - n, "; video: %u packets given, %u out of order, %u given while skipping",
+                  v->n_sent, v->n_backwards, v->n_sent_skipping);
     if (n < size && v->vst && v->vpk_n && v->vpk[v->vpk_head]->pts != AV_NOPTS_VALUE)
         n += snprintf(buf + n, size - n, ", next packet at %.2f", v->vpk[v->vpk_head]->pts * av_q2d(v->vst->time_base));
     if (n < size && v->qn)
@@ -2509,6 +2521,9 @@ void reelcore_stats(const ReelCore *v, ReelCoreStats *st)
     st->shown = v->n_shown;
     st->late = v->dropped;
     st->late_skips = v->late_skips;
+    st->given = v->n_sent;
+    st->given_skipping = v->n_sent_skipping;
+    st->reorder = v->vdec ? v->vdec->has_b_frames : 0;
     st->clock_slips = v->clock_slips;
     st->clock_holds = v->clock_holds;
     st->hb_not_done = v->hb_not_done;
@@ -2704,7 +2719,8 @@ int reelcore_media_info(const ReelCore *v, char *buf, int size)
             ADD("Decoder\t%s, %d thread%s%s%s\n", v->vdec && v->vdec->codec ? v->vdec->codec->name : "?",
                 v->vdec ? v->vdec->thread_count : 1, v->vdec && v->vdec->thread_count > 1 ? "s" : "",
                 v->vdec && v->vdec->thread_count > 1 && cores > 1 ? " (MWC: on the worker cores)" : "",
-                v->vc_failed ? " (the hardware decoder failed part way)" : v->hb_failed ? " (the HEVC block failed part way)" : "");
+                v->vc_failed ? " (the hardware decoder failed part way)" : v->hb_failed ? " (the HEVC block failed part way)" :
+                v->vpu_busy ? " (another program has the i.MX6 VPU)" : "");
         if (v->vdec && v->vdec->has_b_frames)
             ADD("Reordering\t%d frame%s (B-frames)\n", v->vdec->has_b_frames, v->vdec->has_b_frames == 1 ? "" : "s");
     }
@@ -4607,6 +4623,8 @@ static void fill(ReelCore *v)
                 break;
             }
             v->n_sent++;
+            if (v->vdec->skip_frame > AVDISCARD_DEFAULT)
+                v->n_sent_skipping++;
             pkt_give_back(v, &p);
         } else if (v->eof_demux && !v->vflushed) {
             v->vflushed = 1;

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Youll <andrewyoull86@gmail.com>
+Date: Thu, 24 Dec 2026 01:00:00 +0000
+Subject: [PATCH] h264: the reorder depth from the pictures when the stream's own is too small
+
+A stream can say how many pictures it reorders (num_reorder_frames in the
+VUI). The decoder believed it: where the pictures reorder more than that,
+those that then came out of order were dropped without a message, up to
+half of them (every B-frame of a 50 fps stream, say). With no such field
+it already works the depth out from the pictures' order counts. It now does
+that when the counts show the field to be too small too, and says so once.
+A stream whose field is right is decoded as before.
+
+---
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -1459,6 +1459,16 @@
+         }
+     }
+     out_of_order = H264_MAX_DPB_FRAMES - i;
++    /* More pictures sent before this one are shown after it than the VUI
++     * says there can be: it's wrong, and with a reorder buffer that small
++     * the pictures it's short for would come out of order and be dropped.
++     * (Counted from the POCs alone, without the guesses below.) */
++    if (sps->bitstream_restriction_flag && out_of_order < H264_MAX_DPB_FRAMES &&
++        h->avctx->has_b_frames < out_of_order) {
++        av_log(h->avctx, AV_LOG_WARNING, "The stream says it reorders %d frames, but it reorders %d\n",
++               sps->num_reorder_frames, out_of_order);
++        h->avctx->has_b_frames = out_of_order;
++    }
+     if(   cur->f->pict_type == AV_PICTURE_TYPE_B
+        || (h->last_pocs[H264_MAX_DPB_FRAMES-2] > INT_MIN && h->last_pocs[H264_MAX_DPB_FRAMES-1] - (int64_t)h->last_pocs[H264_MAX_DPB_FRAMES-2] > 2))
+         out_of_order = FFMAX(out_of_order, 1);

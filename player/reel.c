@@ -2720,6 +2720,7 @@ static void close_video(void)
     source_free(&S.cur);
     S.have_frame = 0;
     pic_free();
+    reelcore_hw_close_all();            /* (the ARMX6's VPU for other programs: it's kept after a close) */
 }
 
 static const char *leaf(const char *path)

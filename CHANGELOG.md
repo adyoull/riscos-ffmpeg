@@ -3,6 +3,25 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
+## Not released yet
+
+- **H.264 whose header is wrong about its picture order** (FFmpeg patch 0038).
+  A stream says how many pictures it reorders; where it reorders more, the
+  ARM's decoder dropped the ones that came out of order, up to half of them,
+  with nothing late and no message. It now works the number out from the
+  pictures and says so once. Streams that say it right are unchanged.
+- **Reel and ReelEGL give the ARMX6's VPU back when a video's window is
+  closed**, not only when they quit: another player decoded on the ARM until
+  then. (hwvideo keeps the VPU ready for the next video; Reel now calls
+  `reelcore_hw_close_all`.) When another program has the VPU, Media info
+  and the log say so.
+- **reelcore:** `REELCORE_OWN_THREAD`, for a program that calls
+  `reelcore_update` from a thread of its own (a browser): it never lingers
+  there to give the reader thread time. `ReelCoreStats` has `given`,
+  `given_skipping` and `reorder` at its end, which show where pictures
+  that were never decoded went (recompile anything that calls
+  `reelcore_stats`).
+
 ## 5.1.10-riscos26 and Reel 0.1.33 (2026-12-22): the ARMX6's VPU, IPU and GPU (h264_reelhw, HWVideoIPU), other cores through MWC, UnixLib 5.0.3.15 (crossdev 1.17), devkit 0.2.57, riscos-mesa 20.3.5-33
 
 - Built with riscos-mesa's 20.3.5-33 devkit (its SDL2, and the EGL additions

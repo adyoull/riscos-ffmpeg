@@ -61,6 +61,21 @@ ffmpeg -v error -y -f lavfi -i testsrc2=size=320x180:rate=25:duration=12 -f lavf
   -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -g 25 -b:v 200k -c:a libopus "$O/gop1s_vp9.webm"
 "$TOP/tests/qemu/aligntrap.sh" "$O/slow_test" "$SAMPLES/long_h264_aac_322_184.mp4" "$O/gop1s.mp4" "$O/gop1s_vp9.webm" 2>&1 | grep -v "swscaler" || bad=1
 
+# H.264 that says it reorders fewer pictures than it does (FFmpeg patch 0038),
+# and streams of other kinds that say it right
+for k in good:bframes=3:ref=4 deep:bframes=7:b-adapt=0:ref=8 flat:bframes=3:b-pyramid=none opengop:bframes=3:open-gop=1 \
+  mbaff:bframes=3:interlaced=1 none:bframes=0; do
+  ffmpeg -v error -y -f lavfi -i testsrc2=size=320x192:rate=50:duration=4 -c:v libx264 -x264-params "${k#*:}:keyint=50:scenecut=0" \
+    "$O/reorder_${k%%:*}.mkv"
+done
+python3 -I "$HERE/h264_reorder_lie.py" "$O/reorder_good.mkv" "$O/reorder_liar.mkv"
+$CC -I$S/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE -c "$HERE/reorder_test.c" -o "$O/reorder_test.o"
+arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -o "$O/reorder_test" "$O/reelcore.o" \
+  "$O/fake_sdl_gl.o" "$O/fake_riscos.o" "$O/reorder_test.o" $LIBS 2>/dev/null
+echo "== reorder_test (H.264 whose header says it reorders fewer pictures than it does)"
+"$TOP/tests/qemu/aligntrap.sh" "$O/reorder_test" "$O/reorder_good.mkv" "$O/reorder_liar.mkv" 200 \
+  "$O"/reorder_{deep,flat,opengop,mbaff,none}.mkv 2>&1 | grep -v "swscaler\|reelcore: " || bad=1
+
 # the sound changing part way (channels, rate): the resampler made again
 $CC -I$S/include -I$DEVKIT/include/SDL2 -I$TOP/reelcore -I$HERE -c "$HERE/sound_change_test.c" -o "$O/sound_change_test.o"
 arm-linux-gnueabihf-gcc -no-pie -Wl,--wrap=av_gettime_relative -o "$O/sound_change_test" "$O/reelcore.o" \
