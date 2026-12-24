@@ -14,11 +14,11 @@
 #ifndef RISCOS_FFMPEG_VERSION_H
 #define RISCOS_FFMPEG_VERSION_H
 
-#define FFMPEG_APP_VERSION  "5.1.10-riscos26"
-#define FFMPEG_APP_DATE     "22-Dec-2026"
+#define FFMPEG_APP_VERSION  "5.1.10-riscos27"
+#define FFMPEG_APP_DATE     "25-Dec-2026"
 
-#define REEL_VERSION        "0.1.33"
-#define REEL_DATE           "22-Dec-2026"
+#define REEL_VERSION        "0.1.34"
+#define REEL_DATE           "25-Dec-2026"
 
 #define APP_AUTHOR          "Andrew Youll"
 

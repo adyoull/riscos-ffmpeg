@@ -45,7 +45,7 @@ Without it, FFmpeg is built without h264_vchiq.
 
 **UnixLib 5.0.3.17**, in riscos-crossdev toolchain 1.19 (`libunixlib.a`
 sha256 9549eab2…111a; built from riscos-unixlib v5.0.3.17's diff,
-c93fe8af…), after riscos26 and Reel 0.1.33. FFmpeg and its libraries were
+c93fe8af…), from riscos27 and Reel 0.1.34. FFmpeg and its libraries were
 rebuilt from clean with it.
 Before: **UnixLib 5.0.3.15**, in riscos-crossdev toolchain 1.17 (`libunixlib.a`
 sha256 89a3cf67…e1bd; built from riscos-unixlib v5.0.3.15's diff,
@@ -90,7 +90,7 @@ build-apps.sh gives the apps; FFmpeg was rebuilt from clean against the
 new headers. riscos10 to riscos12 and Reel 0.1.16 to 0.1.19 used UnixLib
 5.0.1 (sha256 bf0e9709…a7a6; sched.h and unistd.h). `tools/check-unixlib.sh` (run by package.sh) checks every program
 was linked with it. Its module PThreadTicker (0.04 from riscos25 and Reel
-0.1.32, unchanged in riscos26; 0.03 from riscos15 and Reel 0.1.22; 0.01 at first) is in
+0.1.32, unchanged since; 0.03 from riscos15 and Reel 0.1.22; 0.01 at first) is in
 `third_party/pthreadticker` and goes into each app. riscos3 to riscos9
 used the Warzone toolchain's own UnixLib (the ticker code copied to the
 RMA, a 248-byte block); riscos1 and riscos2 an earlier one without the

@@ -3,7 +3,7 @@
 Reel's versions were renumbered 0.1.1–0.1.9 (they were 0.1–0.9; the
 tags are `reel-0.1.1` … `reel-0.1.9`).
 
-## Not released yet
+## 5.1.10-riscos27 and Reel 0.1.34 (2026-12-25): the ARMX6's VPU at 50 pictures a second, UnixLib 5.0.3.17 (crossdev 1.19), devkit 0.2.59, riscos-mesa 20.3.5-36
 
 - **riscos-crossdev 1.19 (UnixLib 5.0.3.17)** (was 1.17 and 5.0.3.15): a
   thread that's joined just as it ends can't be waited for for ever, and a
