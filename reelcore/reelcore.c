@@ -89,7 +89,8 @@ static void cur_changed(ReelCore *v);
 #define DECODE_BUDGET 8      /* video packets decoded per reelcore_update at most */
 #define VPU_CATCH_UP  0.05   /* seconds the ARMX6's VPU is fed back to back, behind (fill) */
 #define VPU_AHEAD     6      /* pictures it has been given and not handed out yet, kept at (vpu_feed) */
-#define VPU_BEHIND    0.2    /* seconds behind before it's told to skip pictures (hb_skip) */
+#define VPU_BEHIND    0.2    /* seconds behind before it's told to skip pictures, when drawing is the limit (hb_skip) */
+#define DRAW_SLOW_FOR 2.0    /* ... as it is for this long after a decoded picture was dropped as late */
 #define VPU_SENT      32     /* ... its last packets' times remembered (more than it and FFmpeg hold) */
 #define RATE_PKTS     24     /* packets the stream's picture rate is told from (rate_note) */
 #define RATE_CHANGE   0.15   /* ... taken when it differs by this much */
@@ -307,6 +308,8 @@ struct ReelCore {
     int vc_keep;                       /* ... pictures it has buffers for reelcore to keep (pics_wanted) */
     double sent_pts[VPU_SENT];         /* the i.MX6's VPU: the times of the last packets it was given (vpu_ahead) */
     int sent_n;
+    unsigned dropped_seen;             /* v->dropped when last looked at, and when it had grown (drawing_slow) */
+    int64_t dropped_at;
     int64_t vpu_late_t0;               /* ... behind since (hb_skip), 0: not */
     int feeding;                       /* vpu_feed: packets given though the queue of pictures is full */
     int vc_inplace;                    /* ... its pictures left in its buffers (REELCORE_HW_RGB or _YUV) */
@@ -4419,6 +4422,18 @@ static int timer_hold(ReelCore *v, double now)
     return 1;
 }
 
+/* 1 if pictures already decoded were dropped as late in the last
+   DRAW_SLOW_FOR: the program's drawing doesn't keep up (or something held it up) */
+static int drawing_slow(ReelCore *v)
+{
+    int64_t t = av_gettime_relative();
+    if (v->dropped != v->dropped_seen) {
+        v->dropped_seen = v->dropped;
+        v->dropped_at = t;
+    }
+    return v->dropped_at && t - v->dropped_at < (int64_t)(DRAW_SLOW_FOR * 1e6);
+}
+
 /* The HEVC block decodes every picture it's given, so pictures given back
    unconverted (drop_before) don't make up time, and one that only just
    keeps up (4K 10-bit at 60 fps) stayed behind. hevc_hwdec passes
@@ -4429,16 +4444,19 @@ static int timer_hold(ReelCore *v, double now)
    used: 4K was left keyframes only. */
 static void hb_skip(ReelCore *v)
 {
+    int slow_drawing = v->vc_vpu && drawing_slow(v);
     double gap = 2.0 / (v->fps > 0 ? v->fps * (v->speed > 1 ? v->speed : 1) : 25);
     int want = 0;
     if (!v->paused && v->cur && !v->need_first && v->seek_target < 0) {
         double last = v->qn ? v->qpts[v->qn - 1] : v->cur_pts, lag = clock_now(v) - last;
         want = lag > gap ? 1 : lag < -gap ? 0 : v->skipping;
         /* The ARMX6's VPU, kept in packets, makes up a moment's lag by
-           itself: ReelEGL, whose drawing is the limit, was behind after each
-           picture or two, and told to skip each time the VPU ran far ahead
-           and left gaps (21 a second shown of 720p30, 24 before) */
-        if (v->vc_vpu && want && !v->skipping) {
+           itself when drawing is what's slow: pictures it had ready are then
+           being dropped as late. ReelEGL was behind after each picture or
+           two, and told to skip each time the VPU ran far ahead and left gaps
+           (21 a second shown of 720p30, 24 before). With none dropped, the VPU
+           is the limit (1080p): at once then (19 a second, not 16) */
+        if (want && !v->skipping && slow_drawing) {
             int64_t t = av_gettime_relative();
             if (!v->vpu_late_t0)
                 v->vpu_late_t0 = t;
