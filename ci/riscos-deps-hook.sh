@@ -7,8 +7,8 @@
 #                       build/SHA256SUMS (env.sh and the tests read the
 #                       version from .riscos-deps)
 #   riscos-reelhwaccel  third_party/reelhwaccel/ from the release's devkit
-#                       (headers, libraries, README, COPYING), its FFmpeg
-#                       patches as our 0021, 0023 and 0027, and a line in
+#                       (headers, libraries, module, README, COPYING), its
+#                       FFmpeg patches as our 0021, 0023, 0027 and 0033, and a line in
 #                       SOURCE.md with the sha256
 #   riscos-crossdev     nothing (the workflows' image follows .riscos-deps)
 set -eu
@@ -40,7 +40,8 @@ riscos-reelhwaccel)
   cp "$d"/include/*.h "$T/include/"
   cp "$d"/lib/*.a "$T/lib/"
   cp "$d/README.md" "$d/COPYING" "$T/"
-  for m in "0001 0021" "0002 0023" "0003 0027"; do
+  cp "$d"/modules/* "$T/modules/"
+  for m in "0001 0021" "0002 0023" "0003 0027" "0004 0033"; do
     set -- $m
     src=$(ls "$d"/ffmpeg/$1-*.patch 2>/dev/null | head -1)
     dst=$(ls patches/ffmpeg/$2-*.patch 2>/dev/null | head -1)
@@ -50,8 +51,9 @@ riscos-reelhwaccel)
     echo
     echo "- Devkit $new, \`$f\` (sha256 $sum), from the release v$new by"
     echo "  ci/riscos-deps-hook.sh: its headers, libraries, README and COPYING, and"
-    echo "  its FFmpeg patches 0001-0003 as our 0021, 0023 and 0027 (check they"
-    echo "  apply without fuzz, and that our 0022 still applies after 0021)."
+    echo "  its FFmpeg patches 0001-0004 as our 0021, 0023, 0027 and 0033 (check they"
+    echo "  apply without fuzz, that our 0022 still applies after 0021 and 0037 after 0033,"
+    echo "  and that the !Run files ask for the new HWVideoIPU)."
   } >> "$T/SOURCE.md"
   ;;
 esac
