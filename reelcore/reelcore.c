@@ -89,6 +89,7 @@ static void cur_changed(ReelCore *v);
 #define DECODE_BUDGET 8      /* video packets decoded per reelcore_update at most */
 #define VPU_CATCH_UP  0.05   /* seconds the ARMX6's VPU is fed back to back, behind (fill) */
 #define VPU_AHEAD     6      /* pictures it has been given and not handed out yet, kept at (vpu_feed) */
+#define VPU_BEHIND    0.2    /* seconds behind before it's told to skip pictures (hb_skip) */
 #define VPU_SENT      32     /* ... its last packets' times remembered (more than it and FFmpeg hold) */
 #define RATE_PKTS     24     /* packets the stream's picture rate is told from (rate_note) */
 #define RATE_CHANGE   0.15   /* ... taken when it differs by this much */
@@ -306,6 +307,7 @@ struct ReelCore {
     int vc_keep;                       /* ... pictures it has buffers for reelcore to keep (pics_wanted) */
     double sent_pts[VPU_SENT];         /* the i.MX6's VPU: the times of the last packets it was given (vpu_ahead) */
     int sent_n;
+    int64_t vpu_late_t0;               /* ... behind since (hb_skip), 0: not */
     int feeding;                       /* vpu_feed: packets given though the queue of pictures is full */
     int vc_inplace;                    /* ... its pictures left in its buffers (REELCORE_HW_RGB or _YUV) */
     AVFrame *rgb_frame;                /* the picture being shown (reelcore_draw_hw_start), held until done */
@@ -4432,7 +4434,19 @@ static void hb_skip(ReelCore *v)
     if (!v->paused && v->cur && !v->need_first && v->seek_target < 0) {
         double last = v->qn ? v->qpts[v->qn - 1] : v->cur_pts, lag = clock_now(v) - last;
         want = lag > gap ? 1 : lag < -gap ? 0 : v->skipping;
-    }
+        /* The ARMX6's VPU, kept in packets, makes up a moment's lag by
+           itself: ReelEGL, whose drawing is the limit, was behind after each
+           picture or two, and told to skip each time the VPU ran far ahead
+           and left gaps (21 a second shown of 720p30, 24 before) */
+        if (v->vc_vpu && want && !v->skipping) {
+            int64_t t = av_gettime_relative();
+            if (!v->vpu_late_t0)
+                v->vpu_late_t0 = t;
+            want = t - v->vpu_late_t0 >= (int64_t)(VPU_BEHIND * 1e6);
+        } else
+            v->vpu_late_t0 = 0;
+    } else
+        v->vpu_late_t0 = 0;
     if (want == v->skipping)
         return;
     if (want)
